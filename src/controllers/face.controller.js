@@ -1,0 +1,86 @@
+// Face registration (employee) and approval (admin).
+//
+// How it works:
+// 1. The app takes 3 selfies. On the phone, ML Kit finds the face and a small
+//    model (MobileFaceNet) turns each into an "embedding" (a list of numbers).
+// 2. The app uploads one selfie to Cloudinary and sends us the embeddings + photo link.
+// 3. We store the average embedding as "pending". The admin checks the photo
+//    and approves it. Only then can the person check in.
+const mongoose = require('mongoose');
+const User = require('../models/User');
+const { ApiError } = require('../utils/ApiError');
+const { averageEmbedding } = require('../utils/face');
+const { signUpload, assertOurPhoto } = require('../utils/cloudinary');
+const { localParts } = require('../utils/time');
+
+// GET /api/uploads/signature?purpose=face|attendance
+async function uploadSignature(req, res) {
+  const purpose = req.query.purpose === 'face' ? 'face' : 'attendance';
+  const month = localParts(new Date(), 'Asia/Kolkata').date.slice(0, 7);
+  const folder = purpose === 'face' ? `faces/${req.user._id}` : `attendance/${month}`;
+  res.json({ success: true, upload: signUpload(folder) });
+}
+
+// POST /api/me/face   { embeddings: [[...], [...], [...]], photoUrl }
+async function registerMyFace(req, res) {
+  const { embeddings, photoUrl } = req.valid;
+  assertOurPhoto(photoUrl);
+
+  const user = await User.findById(req.user._id);
+  if (user.face?.status === 'approved') {
+    throw new ApiError(400, 'Your face is already registered. Ask admin to reset it if you need to register again.');
+  }
+
+  user.face = {
+    status: 'pending',
+    embedding: averageEmbedding(embeddings),
+    photoUrl,
+    registeredAt: new Date(),
+  };
+  await user.save();
+  // TODO (notifications step): tell admin a face is waiting for approval.
+  res.json({ success: true, message: 'Face registered. Waiting for admin approval.', user: user.toPublic() });
+}
+
+async function findUserOr404(id) {
+  if (!mongoose.isValidObjectId(id)) throw new ApiError(400, 'Invalid id');
+  const user = await User.findById(id);
+  if (!user) throw new ApiError(404, 'Employee not found');
+  return user;
+}
+
+// GET /api/employees/requests/faces   (admin)
+async function pendingFaces(_req, res) {
+  const users = await User.find({ 'face.status': 'pending' }).sort({ 'face.registeredAt': 1 });
+  res.json({ success: true, count: users.length, employees: users.map((u) => u.toPublic()) });
+}
+
+// POST /api/employees/:id/face/approve   (admin)
+async function approveFace(req, res) {
+  const user = await findUserOr404(req.params.id);
+  if (user.face?.status !== 'pending') throw new ApiError(400, 'No face registration waiting for approval');
+  user.face.status = 'approved';
+  user.face.decidedAt = new Date();
+  user.face.rejectedReason = undefined;
+  await user.save();
+  res.json({ success: true, message: `${user.name}'s face approved. They can now check in.`, employee: user.toPublic() });
+}
+
+// POST /api/employees/:id/face/reject   { reason? }   (admin)
+async function rejectFace(req, res) {
+  const user = await findUserOr404(req.params.id);
+  if (user.face?.status !== 'pending') throw new ApiError(400, 'No face registration waiting for approval');
+  user.face = { status: 'rejected', rejectedReason: req.valid.reason || 'Photo not clear, please register again', decidedAt: new Date() };
+  await user.save();
+  res.json({ success: true, message: 'Face rejected. The employee can register again.', employee: user.toPublic() });
+}
+
+// POST /api/employees/:id/face/reset   (admin) – e.g. new look, bad registration
+async function resetFace(req, res) {
+  const user = await findUserOr404(req.params.id);
+  user.face = { status: 'none' };
+  await user.save();
+  res.json({ success: true, message: 'Face reset. The employee must register again.', employee: user.toPublic() });
+}
+
+module.exports = { uploadSignature, registerMyFace, pendingFaces, approveFace, rejectFace, resetFace };

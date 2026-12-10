@@ -1,7 +1,8 @@
 # Kreedum CRM – Backend API
 
 The server for Kreedum's in-house app: employee accounts, attendance, tickets, leave.
-**Part 1 (this version):** login, admin/employee roles, managing employees, blocking, weekly off, settings.
+**Part 1:** login, admin/employee roles, managing employees, blocking, weekly off, settings.
+**Part 2:** face registration + approval, check-in/check-out, attendance calendar, today board, holidays, admin fixes.
 
 Tech: Node.js + Express 5 + MongoDB (Mongoose) + JWT login.
 
@@ -44,7 +45,13 @@ src/
   config/env.js        reads .env and stops if something important is missing
   config/db.js         MongoDB connection
   models/User.js       employee + admin accounts
-  models/Settings.js   shift times, late/half-day rules, office location
+  models/Settings.js   shift times, late/half-day rules, office location, face threshold
+  models/Attendance.js one record per employee per day they checked in
+  models/Holiday.js    company holidays
+  services/attendance.service.js   the attendance RULES (status, calendar building)
+  utils/face.js        compares face embeddings (cosine similarity)
+  utils/geo.js         distance between two GPS points
+  utils/cloudinary.js  signs photo uploads, checks photo links
   routes/index.js      every URL in one list, easiest place to see the whole API
   controllers/         the code that runs for each URL
   middleware/auth.js   checks the login token and the role (admin/employee)
@@ -100,6 +107,41 @@ Defaults: shift 11:00, late after 12:30, half day after 14:00, radius 150 m.
 | GET | `/api/employees/requests/weekly-off` | pending weekly-off changes |
 | POST | `/api/employees/:id/weekly-off/approve` · `/reject` | |
 
+### Face (Part 2)
+| Method | URL | Who | Body / notes |
+|---|---|---|---|
+| GET | `/api/uploads/signature?purpose=face\|attendance` | logged in | returns what the app needs to upload a selfie straight to Cloudinary |
+| POST | `/api/me/face` | employee | `{ embeddings: [[...192 numbers], ...1–5], photoUrl }` → status `pending` |
+| GET | `/api/employees/requests/faces` | admin | faces waiting for approval |
+| POST | `/api/employees/:id/face/approve` · `/reject` `{reason?}` · `/reset` | admin | |
+
+### Attendance (Part 2)
+| Method | URL | Who | Body / notes |
+|---|---|---|---|
+| GET | `/api/attendance/me/today` | employee | Home screen: today's status, canCheckIn/canCheckOut, rules |
+| POST | `/api/attendance/check-in` | employee | `{ embedding, photoUrl, lat, lng, accuracy?, isMocked }` |
+| POST | `/api/attendance/check-out` | employee | same body |
+| GET | `/api/attendance/me?month=2026-12` | employee | calendar: every day + summary |
+| GET | `/api/attendance/me/2026-12-10` | employee | one day's detail |
+| GET | `/api/attendance/today?date=` | admin | live board of all employees |
+| GET | `/api/employees/:id/attendance?month=` | admin | one employee's calendar |
+| GET | `/api/employees/:id/attendance/:date` | admin | one day, with selfies |
+| PUT | `/api/employees/:id/attendance/:date` | admin | `{ status?, checkIn?: "HH:mm", checkOut?: "HH:mm", note }` fix a day |
+| GET | `/api/holidays?year=2026` | logged in | |
+| POST / DELETE | `/api/holidays` · `/api/holidays/:id` | admin | `{ date, name }` |
+
+**Day statuses** for the calendar colours: `present` (green), `late` (orange), `half_day` (yellow), `absent` (red),
+`leave` (blue), `weekly_off` / `holiday` (grey), `not_checked_in` (today, not yet in), `null` (future / before joining).
+
+**Check-in rules** (all checked on the server):
+1. Fake GPS (`isMocked`) → rejected.
+2. Farther than the radius from the shop → rejected (only after admin saves the shop's lat/lng in Settings).
+3. Face embedding compared with the approved one on the **server**. Below `faceMatchThreshold` (default 0.70) → rejected.
+4. Time is the **server's** clock in Asia/Kolkata. ≤ 12:30 present · ≤ 14:00 late · after 14:00 half day.
+5. Absent days are not stored. They're worked out when the calendar is opened (a past workday with no record and no holiday/weekly off = absent).
+
+Known simplification: the calendar uses the employee's *current* weekly off for past weeks too.
+
 ---
 
 ## 4. Security built in
@@ -111,4 +153,4 @@ Defaults: shift 11:00, late after 12:30, half day after 14:00, radius 150 m.
 - The last active admin can't be blocked or demoted, so you can't lock yourself out.
 
 ## 5. Coming next
-Face registration + check-in/check-out → attendance calendar → leave requests → tickets → push notifications.
+Leave requests → tickets → push notifications → Flutter app.

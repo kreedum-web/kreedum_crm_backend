@@ -9,6 +9,9 @@ const auth = require('../controllers/auth.controller');
 const me = require('../controllers/me.controller');
 const employees = require('../controllers/employee.controller');
 const settings = require('../controllers/settings.controller');
+const face = require('../controllers/face.controller');
+const attendance = require('../controllers/attendance.controller');
+const holidays = require('../controllers/holiday.controller');
 
 const router = Router();
 
@@ -27,6 +30,22 @@ router.get('/me', requireAuth, me.getMe);
 router.put('/me/fcm-token', requireAuth, validate(s.fcmToken), me.saveFcmToken);
 router.post('/me/weekly-off', requireAuth, validate(s.weeklyOffRequest), me.requestWeeklyOff);
 router.delete('/me/weekly-off/request', requireAuth, me.cancelWeeklyOffRequest);
+router.post('/me/face', requireAuth, validate(s.faceRegister), face.registerMyFace);
+
+// ---- Photo upload (signature for direct upload to Cloudinary) ----
+router.get('/uploads/signature', requireAuth, face.uploadSignature);
+
+// ---- Attendance (employee) ----
+router.get('/attendance/me/today', requireAuth, attendance.myToday);
+router.get('/attendance/me', requireAuth, validate(s.monthQuery, 'query'), attendance.myMonth);
+router.get('/attendance/me/:date', requireAuth, validate(s.dateParam, 'params'), attendance.myDay);
+router.post('/attendance/check-in', requireAuth, validate(s.punch), attendance.checkIn);
+router.post('/attendance/check-out', requireAuth, validate(s.punch), attendance.checkOut);
+
+// ---- Holidays ----
+router.get('/holidays', requireAuth, validate(s.holidayList, 'query'), holidays.list);
+router.post('/holidays', requireAuth, requireRole('admin'), validate(s.holiday), holidays.create);
+router.delete('/holidays/:id', requireAuth, requireRole('admin'), holidays.remove);
 
 // ---- Settings ----
 router.get('/settings', requireAuth, settings.get);
@@ -37,6 +56,8 @@ const admin = [requireAuth, requireRole('admin')];
 router.get('/employees', admin, validate(s.listEmployees, 'query'), employees.list);
 router.post('/employees', admin, validate(s.createEmployee), employees.create);
 router.get('/employees/requests/weekly-off', admin, employees.pendingWeeklyOff);
+router.get('/employees/requests/faces', admin, face.pendingFaces);
+router.get('/attendance/today', admin, validate(s.todayQuery, 'query'), attendance.todayBoard);
 router.get('/employees/:id', admin, employees.getOne);
 router.patch('/employees/:id', admin, validate(s.updateEmployee), employees.update);
 router.post('/employees/:id/block', admin, validate(s.block), employees.block);
@@ -45,5 +66,11 @@ router.post('/employees/:id/reset-password', admin, validate(s.resetPassword), e
 router.post('/employees/:id/reset-device', admin, employees.resetDevice);
 router.post('/employees/:id/weekly-off/approve', admin, employees.decideWeeklyOff);
 router.post('/employees/:id/weekly-off/reject', admin, employees.decideWeeklyOff);
+router.post('/employees/:id/face/approve', admin, face.approveFace);
+router.post('/employees/:id/face/reject', admin, validate(s.reason), face.rejectFace);
+router.post('/employees/:id/face/reset', admin, face.resetFace);
+router.get('/employees/:id/attendance', admin, validate(s.monthQuery, 'query'), attendance.employeeMonth);
+router.get('/employees/:id/attendance/:date', admin, attendance.employeeDay);
+router.put('/employees/:id/attendance/:date', admin, validate(s.adminAttendanceEdit), attendance.adminEditDay);
 
 module.exports = router;

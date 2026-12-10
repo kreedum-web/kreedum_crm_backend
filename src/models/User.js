@@ -36,6 +36,8 @@ const userSchema = new mongoose.Schema(
       embedding: { type: [Number], select: false },
       photoUrl: { type: String },
       registeredAt: { type: Date },
+      decidedAt: { type: Date }, // when admin approved/rejected
+      rejectedReason: { type: String },
     },
 
     // The one phone this employee is allowed to use (device binding).
@@ -73,7 +75,12 @@ userSchema.methods.toPublic = function toPublic() {
     status: this.status,
     blockedReason: this.blockedReason,
     weeklyOff: this.weeklyOff,
-    face: { status: this.face?.status || 'none', photoUrl: this.face?.photoUrl },
+    face: {
+      status: this.face?.status || 'none',
+      photoUrl: this.face?.photoUrl,
+      registeredAt: this.face?.registeredAt,
+      rejectedReason: this.face?.rejectedReason,
+    },
     deviceBound: Boolean(this.deviceId),
     lastLoginAt: this.lastLoginAt,
     createdAt: this.createdAt,

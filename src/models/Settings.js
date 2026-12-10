@@ -12,12 +12,18 @@ const settingsSchema = new mongoose.Schema(
     halfDayAfter: { type: String, default: '14:00' }, // check-in after this = Half day
 
     // Where check-in is allowed. Admin sets the shop's coordinates.
+    // Until lat/lng are set, location is recorded but not enforced.
     office: {
       name: { type: String, default: 'Krishna Plaza, Aminabad' },
       lat: { type: Number },
       lng: { type: Number },
       radiusMeters: { type: Number, default: 150 },
     },
+
+    // How similar the check-in face must be to the registered face (0–1).
+    // Higher = stricter. Tune after real testing: if genuine employees get
+    // rejected, lower it a little; if it ever accepts the wrong person, raise it.
+    faceMatchThreshold: { type: Number, default: 0.7, min: 0.3, max: 0.99 },
   },
   { timestamps: true }
 );
