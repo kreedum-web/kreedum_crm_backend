@@ -2,6 +2,8 @@
 const mongoose = require('mongoose');
 const User = require('../models/User');
 const { ApiError } = require('../utils/ApiError');
+const { notify } = require('../services/notify');
+const { WEEK_DAYS } = require('../utils/time');
 
 async function findUserOr404(id) {
   if (!mongoose.isValidObjectId(id)) throw new ApiError(400, 'Invalid id');
@@ -120,7 +122,12 @@ async function decideWeeklyOff(req, res) {
 
   user.weeklyOff = approve ? { day: requested } : { day: user.weeklyOff.day };
   await user.save();
-  // TODO (notifications step): notify the employee.
+  await notify(user._id, {
+    type: 'weekly_off_decided',
+    title: approve ? 'Weekly off changed' : 'Weekly off change rejected',
+    body: approve ? `Your weekly off is now ${WEEK_DAYS[requested]}.` : `Your weekly off stays ${WEEK_DAYS[user.weeklyOff.day]}.`,
+    data: { screen: 'profile' },
+  });
   res.json({ success: true, message: approve ? 'Weekly off change approved' : 'Weekly off change rejected', employee: user.toPublic() });
 }
 

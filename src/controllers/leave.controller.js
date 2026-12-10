@@ -5,6 +5,9 @@ const User = require('../models/User');
 const Settings = require('../models/Settings');
 const { ApiError } = require('../utils/ApiError');
 const { localParts, datesBetween } = require('../utils/time');
+const { notify, notifyAdmins } = require('../services/notify');
+
+const range = (l) => (l.from === l.to ? l.from : `${l.from} to ${l.to}`);
 
 const MAX_BACKDATE_DAYS = 2; // can ask for leave up to 2 days in the past (e.g. sudden illness)
 const MAX_DAYS = 30; // one request can cover at most 30 days
@@ -42,7 +45,12 @@ async function apply(req, res) {
   const leave = await Leave.create({
     user: req.user._id, from, to, type, reason, days: type === 'half' ? 0.5 : dates.length,
   });
-  // TODO (notifications step): notify admin.
+  await notifyAdmins({
+    type: 'leave_request',
+    title: 'Leave request',
+    body: `${req.user.name} asked for ${type === 'half' ? 'a half day' : `${leave.days} day(s)`} leave (${range(leave)}): ${reason}`,
+    data: { screen: 'leave', leaveId: leave._id },
+  });
   res.status(201).json({ success: true, message: 'Leave request sent to admin', leave: leave.toPublic(req.user) });
 }
 
@@ -85,7 +93,12 @@ async function decide(req, res) {
   leave.decidedAt = new Date();
   leave.adminNote = req.valid.note;
   await leave.save();
-  // TODO (notifications step): notify the employee.
+  await notify(leave.user, {
+    type: 'leave_decided',
+    title: approve ? 'Leave approved' : 'Leave rejected',
+    body: `Your leave for ${range(leave)} was ${approve ? 'approved' : 'rejected'}${leave.adminNote ? `: ${leave.adminNote}` : '.'}`,
+    data: { screen: 'leave', leaveId: leave._id },
+  });
   const user = await User.findById(leave.user);
   res.json({ success: true, message: approve ? 'Leave approved' : 'Leave rejected', leave: leave.toPublic(user) });
 }

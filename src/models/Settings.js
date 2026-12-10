@@ -24,6 +24,11 @@ const settingsSchema = new mongoose.Schema(
     // Higher = stricter. Tune after real testing: if genuine employees get
     // rejected, lower it a little; if it ever accepts the wrong person, raise it.
     faceMatchThreshold: { type: Number, default: 0.7, min: 0.3, max: 0.99 },
+
+    // Daily reminder notifications.
+    remindersEnabled: { type: Boolean, default: true },
+    checkInReminderAt: { type: String, default: '12:00' }, // to those not checked in yet
+    checkOutReminderAt: { type: String, default: '20:30' }, // to those who forgot to check out
   },
   { timestamps: true }
 );

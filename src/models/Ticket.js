@@ -36,6 +36,9 @@ const ticketSchema = new mongoose.Schema(
     doneAt: Date,
     verifiedAt: Date,
     lastActivityAt: { type: Date, default: Date.now },
+    // So each reminder is sent only once (cleared when the date is changed).
+    followUpNotifiedAt: Date,
+    overdueNotifiedAt: Date,
   },
   { timestamps: true }
 );

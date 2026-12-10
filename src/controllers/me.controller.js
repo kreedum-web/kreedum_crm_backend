@@ -1,6 +1,7 @@
 // Things a logged-in person does on their own account.
 const { ApiError } = require('../utils/ApiError');
 const { WEEK_DAYS } = require('../utils/time');
+const { notifyAdmins } = require('../services/notify');
 
 // GET /api/me
 async function getMe(req, res) {
@@ -31,7 +32,12 @@ async function requestWeeklyOff(req, res) {
   user.weeklyOff.requestedDay = day;
   user.weeklyOff.requestedAt = new Date();
   await user.save();
-  // TODO (notifications step): push a notification to admin here.
+  await notifyAdmins({
+    type: 'weekly_off_request',
+    title: 'Weekly off change request',
+    body: `${user.name} wants to change weekly off from ${WEEK_DAYS[user.weeklyOff.day]} to ${WEEK_DAYS[day]}.`,
+    data: { screen: 'employee', employeeId: user._id },
+  });
   res.json({ success: true, message: `Request to change weekly off to ${WEEK_DAYS[day]} sent to admin`, user: user.toPublic() });
 }
 
@@ -47,4 +53,11 @@ async function cancelWeeklyOffRequest(req, res) {
   res.json({ success: true, user: user.toPublic() });
 }
 
-module.exports = { getMe, saveFcmToken, requestWeeklyOff, cancelWeeklyOffRequest };
+// DELETE /api/me/fcm-token   (the app calls this on logout, so the phone stops getting pushes)
+async function clearFcmToken(req, res) {
+  req.user.fcmToken = undefined;
+  await req.user.save();
+  res.json({ success: true });
+}
+
+module.exports = { clearFcmToken, getMe, saveFcmToken, requestWeeklyOff, cancelWeeklyOffRequest };

@@ -17,6 +17,17 @@ const { ApiError } = require('../utils/ApiError');
 const { assertOurPhoto } = require('../utils/cloudinary');
 const { localParts } = require('../utils/time');
 const { zonedToDate } = require('../services/attendance.service');
+const { notifyUsers } = require('../services/notify');
+
+const STATUS_LABEL = { open: 'Open', in_progress: 'In progress', waiting: 'Waiting', done: 'Done', verified: 'Verified', cancelled: 'Cancelled' };
+const short = (text, n = 80) => (text && text.length > n ? `${text.slice(0, n - 1)}…` : text);
+
+// Everyone involved in a ticket (assignee + creator), minus the person who just acted.
+function othersOn(ticket, actor) {
+  return [ticket.assignedTo, ticket.createdBy]
+    .map((p) => String(p?._id || p))
+    .filter((id) => id !== String(actor._id));
+}
 
 const isAdmin = (user) => user.role === 'admin';
 const EMPLOYEE_STATUSES = ['open', 'in_progress', 'waiting', 'done'];
@@ -84,7 +95,14 @@ async function create(req, res) {
   });
   await ticket.save();
   await log(ticket, me, 'created', { text: data.description, to: assignee.name });
-  // TODO (notifications step): notify the assignee.
+  if (String(assigneeId) !== String(me._id)) {
+    await notifyUsers([assigneeId], {
+      type: 'ticket_assigned',
+      title: `New ${ticket.priority === 'urgent' ? 'URGENT ' : ''}ticket T-${ticket.number}`,
+      body: `${me.name}: ${short(ticket.title)}${ticket.dueAt ? ' (has a due date)' : ''}`,
+      data: { screen: 'ticket', ticketId: ticket._id },
+    });
+  }
   res.status(201).json({ success: true, ticket: ticket.toPublic() });
 }
 
@@ -169,6 +187,12 @@ async function update(req, res) {
     const [oldU, newU] = await Promise.all([User.findById(ticket.assignedTo), activeAssignee(data.assignedTo)]);
     ticket.assignedTo = newU._id;
     await log(ticket, me, 'assigned', { from: oldU?.name, to: newU.name });
+    await notifyUsers([newU._id], {
+      type: 'ticket_assigned',
+      title: `Ticket T-${ticket.number} assigned to you`,
+      body: `${me.name}: ${short(data.title || ticket.title)}`,
+      data: { screen: 'ticket', ticketId: ticket._id },
+    });
   }
   if (data.priority && data.priority !== ticket.priority) {
     await log(ticket, me, 'priority', { from: ticket.priority, to: data.priority });
@@ -177,6 +201,7 @@ async function update(req, res) {
   if (data.dueAt !== undefined && String(data.dueAt) !== String(ticket.dueAt)) {
     await log(ticket, me, 'due', { from: ticket.dueAt?.toISOString(), to: data.dueAt?.toISOString() });
     ticket.dueAt = data.dueAt || undefined;
+    ticket.overdueNotifiedAt = undefined; // new deadline: warn again if it's missed
   }
   const edited = [];
   for (const f of ['title', 'description', 'type']) {
@@ -219,7 +244,12 @@ async function changeStatus(req, res) {
   await ticket.save();
 
   await log(ticket, me, 'status', { from, to: status, text: note, attachments });
-  // TODO (notifications step): notify creator/assignee of the change.
+  await notifyUsers(othersOn(ticket, me), {
+    type: 'ticket_status',
+    title: `T-${ticket.number} is now ${STATUS_LABEL[status]}`,
+    body: `${me.name}${note ? `: ${short(note)}` : ` changed "${short(ticket.title, 50)}"`}`,
+    data: { screen: 'ticket', ticketId: ticket._id },
+  });
   res.json({ success: true, ticket: ticket.toPublic() });
 }
 
@@ -232,6 +262,12 @@ async function addComment(req, res) {
   ticket.lastActivityAt = new Date();
   await ticket.save();
   activity.by = req.user;
+  await notifyUsers(othersOn(ticket, req.user), {
+    type: 'ticket_comment',
+    title: `${req.user.name} commented on T-${ticket.number}`,
+    body: short(req.valid.text, 120),
+    data: { screen: 'ticket', ticketId: ticket._id },
+  });
   res.status(201).json({ success: true, comment: activity.toPublic() });
 }
 
@@ -241,6 +277,7 @@ async function setFollowUp(req, res) {
   if (!ACTIVE.includes(ticket.status)) throw new ApiError(400, 'Cannot set a follow-up on a closed ticket');
   ticket.followUpAt = req.valid.at;
   ticket.followUpNote = req.valid.note;
+  ticket.followUpNotifiedAt = undefined; // a new reminder will be sent at the new time
   ticket.lastActivityAt = new Date();
   await ticket.save();
   await log(ticket, req.user, 'follow_up', { to: req.valid.at.toISOString(), text: req.valid.note });

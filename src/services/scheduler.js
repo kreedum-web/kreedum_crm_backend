@@ -1,0 +1,126 @@
+// Timed reminders. A small loop runs every minute and checks:
+//   1. Check-in reminder  – at 12:00 (setting), to everyone who should be at work but hasn't checked in.
+//   2. Check-out reminder – at 20:30 (setting), to everyone who checked in but not out.
+//   3. Follow-up due      – when a ticket's follow-up time arrives, remind the assignee (once).
+//   4. Ticket overdue     – when a due date passes, tell the assignee and admins (once).
+//
+// Reminders 1 and 2 only fire within 60 minutes after their time. If the server was off
+// at 12:00 and starts at 6 pm, it does NOT send a pointless "check in" reminder.
+const Settings = require('../models/Settings');
+const Attendance = require('../models/Attendance');
+const User = require('../models/User');
+const { Ticket, ACTIVE } = require('../models/Ticket');
+const { claimOnce } = require('../models/JobRun');
+const { localParts, toMinutes } = require('../utils/time');
+const { notifyUsers } = require('./notify');
+
+const WINDOW_MINUTES = 60;
+const inWindow = (nowMin, at) => nowMin >= toMinutes(at) && nowMin < toMinutes(at) + WINDOW_MINUTES;
+
+async function checkInReminder(now, settings) {
+  const { date, minutes } = localParts(now, settings.timezone);
+  if (!inWindow(minutes, settings.checkInReminderAt)) return 0;
+  if (!(await claimOnce(`checkin-reminder:${date}`))) return 0;
+
+  // Reuse the Today board logic: it already knows about leave, holidays and weekly offs.
+  const { buildTodayBoard } = require('../controllers/attendance.controller');
+  const board = await buildTodayBoard(date);
+  const ids = board.employees.filter((r) => r.status === 'not_checked_in').map((r) => r.employee.id);
+  await notifyUsers(ids, {
+    type: 'check_in_reminder',
+    title: "You haven't checked in yet",
+    body: `Check in before ${settings.lateAfter} to be marked on time.`,
+    data: { screen: 'home' },
+  });
+  return ids.length;
+}
+
+async function checkOutReminder(now, settings) {
+  const { date, minutes } = localParts(now, settings.timezone);
+  if (!inWindow(minutes, settings.checkOutReminderAt)) return 0;
+  if (!(await claimOnce(`checkout-reminder:${date}`))) return 0;
+
+  const records = await Attendance.find({ date, checkIn: { $ne: null }, checkOut: null });
+  const ids = records.map((r) => r.user);
+  await notifyUsers(ids, {
+    type: 'check_out_reminder',
+    title: "Don't forget to check out",
+    body: 'Check out before leaving so your working hours are recorded.',
+    data: { screen: 'home' },
+  });
+  return ids.length;
+}
+
+async function followUpReminders(now) {
+  const due = await Ticket.find({ status: { $in: ACTIVE }, followUpAt: { $lte: now }, followUpNotifiedAt: null });
+  for (const t of due) {
+    t.followUpNotifiedAt = now;
+    await t.save(); // mark first, so a slow push never causes a double reminder
+    await notifyUsers([t.assignedTo], {
+      type: 'follow_up_due',
+      title: `Follow up: T-${t.number}`,
+      body: t.followUpNote || t.title,
+      data: { screen: 'ticket', ticketId: t._id },
+    });
+  }
+  return due.length;
+}
+
+async function overdueAlerts(now) {
+  const overdue = await Ticket.find({ status: { $in: ACTIVE }, dueAt: { $lte: now }, overdueNotifiedAt: null });
+  if (!overdue.length) return 0;
+  const admins = await User.find({ role: 'admin', status: 'active' });
+  for (const t of overdue) {
+    t.overdueNotifiedAt = now;
+    await t.save();
+    const assignee = await User.findById(t.assignedTo);
+    await notifyUsers([t.assignedTo], {
+      type: 'ticket_overdue',
+      title: `T-${t.number} is overdue`,
+      body: `"${t.title}" has passed its due date. Update the status or add a comment.`,
+      data: { screen: 'ticket', ticketId: t._id },
+    });
+    await notifyUsers(admins.map((a) => a._id).filter((id) => String(id) !== String(t.assignedTo)), {
+      type: 'ticket_overdue',
+      title: `T-${t.number} is overdue`,
+      body: `${assignee?.name || 'Employee'}: "${t.title}"`,
+      data: { screen: 'ticket', ticketId: t._id },
+    });
+  }
+  return overdue.length;
+}
+
+// One pass of all checks. Exported so it can be tested with a fake "now".
+async function runReminders(now = new Date()) {
+  const settings = await Settings.get();
+  const result = { checkIn: 0, checkOut: 0, followUps: 0, overdue: 0 };
+  if (settings.remindersEnabled) {
+    result.checkIn = await checkInReminder(now, settings);
+    result.checkOut = await checkOutReminder(now, settings);
+  }
+  result.followUps = await followUpReminders(now);
+  result.overdue = await overdueAlerts(now);
+  return result;
+}
+
+let timer = null;
+let running = false;
+function startScheduler() {
+  if (timer) return;
+  const tick = async () => {
+    if (running) return; // previous run still going: skip this minute
+    running = true;
+    try {
+      await runReminders();
+    } catch (err) {
+      console.error('Reminder run failed:', err.message);
+    } finally {
+      running = false;
+    }
+  };
+  timer = setInterval(tick, 60 * 1000);
+  setTimeout(tick, 5000); // also run shortly after start-up
+  console.log('Reminder scheduler started (checks every minute)');
+}
+
+module.exports = { runReminders, startScheduler };

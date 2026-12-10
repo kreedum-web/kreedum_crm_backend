@@ -15,6 +15,7 @@ const holidays = require('../controllers/holiday.controller');
 const leaves = require('../controllers/leave.controller');
 const tickets = require('../controllers/ticket.controller');
 const dashboard = require('../controllers/dashboard.controller');
+const notifications = require('../controllers/notification.controller');
 
 const router = Router();
 
@@ -31,6 +32,7 @@ router.post('/auth/change-password', requireAuth, validate(s.changePassword), au
 // ---- My account (any logged-in user) ----
 router.get('/me', requireAuth, me.getMe);
 router.put('/me/fcm-token', requireAuth, validate(s.fcmToken), me.saveFcmToken);
+router.delete('/me/fcm-token', requireAuth, me.clearFcmToken);
 router.post('/me/weekly-off', requireAuth, validate(s.weeklyOffRequest), me.requestWeeklyOff);
 router.delete('/me/weekly-off/request', requireAuth, me.cancelWeeklyOffRequest);
 router.post('/me/face', requireAuth, validate(s.faceRegister), face.registerMyFace);
@@ -74,6 +76,13 @@ router.post('/tickets/:id/status', requireAuth, validate(s.ticketStatus), ticket
 router.post('/tickets/:id/comments', requireAuth, validate(s.ticketComment), tickets.addComment);
 router.put('/tickets/:id/follow-up', requireAuth, validate(s.followUp), tickets.setFollowUp);
 router.delete('/tickets/:id/follow-up', requireAuth, tickets.clearFollowUp);
+
+// ---- Notifications (bell icon) ----
+router.get('/notifications', requireAuth, validate(s.notificationList, 'query'), notifications.list);
+router.get('/notifications/unread-count', requireAuth, notifications.unreadCount);
+router.post('/notifications/read-all', requireAuth, notifications.markAllRead);
+router.post('/notifications/test', requireAuth, notifications.sendTest);
+router.post('/notifications/:id/read', requireAuth, notifications.markRead);
 
 // ---- Admin dashboard ----
 router.get('/dashboard', admin, dashboard.adminDashboard);

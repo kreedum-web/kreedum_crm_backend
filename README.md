@@ -4,6 +4,7 @@ The server for Kreedum's in-house app: employee accounts, attendance, tickets, l
 **Part 1:** login, admin/employee roles, managing employees, blocking, weekly off, settings.
 **Part 2:** face registration + approval, check-in/check-out, attendance calendar, today board, holidays, admin fixes.
 **Part 3:** leave requests + approval, tickets (status, comments, timeline, follow-ups, overdue), admin dashboard, employee overview.
+**Part 4:** push notifications (Firebase) + in-app notification list + daily reminders.
 
 Tech: Node.js + Express 5 + MongoDB (Mongoose) + JWT login.
 
@@ -53,6 +54,11 @@ src/
   models/Ticket.js     tickets (work items) + their statuses
   models/TicketActivity.js  the timeline of each ticket (comments + changes)
   models/Counter.js    gives tickets short numbers: T-1, T-2 …
+  models/Notification.js  the in-app notification list (bell icon)
+  models/JobRun.js     makes sure each scheduled reminder is sent only once
+  services/push.js     sends phone pushes through Firebase Cloud Messaging
+  services/notify.js   notify(user, …): saves to the bell list + pushes to the phone
+  services/scheduler.js   runs every minute: check-in/out reminders, follow-ups, overdue
   services/attendance.service.js   the attendance RULES (status, calendar building)
   utils/face.js        compares face embeddings (cosine similarity)
   utils/geo.js         distance between two GPS points
@@ -188,6 +194,44 @@ Permissions:
 | GET | `/api/dashboard` | admin | Home tab: today's counts, pending leaves/faces/weekly-off, ticket numbers |
 | GET | `/api/employees/:id/overview` | admin | top of the employee profile: today, this month's attendance, tickets, leaves |
 
+### Notifications (Part 4)
+| Method | URL | Notes |
+|---|---|---|
+| PUT | `/api/me/fcm-token` | `{ fcmToken }`: the app sends this after login and whenever Firebase gives it a new one |
+| DELETE | `/api/me/fcm-token` | call on logout |
+| GET | `/api/notifications?unread=true&page=&limit=` | the bell list |
+| GET | `/api/notifications/unread-count` | number for the red badge |
+| POST | `/api/notifications/:id/read` · `/api/notifications/read-all` | |
+| POST | `/api/notifications/test` | sends yourself a test push |
+
+**Who gets notified, and when:**
+| Event | Who |
+|---|---|
+| New ticket / ticket reassigned | the assignee (not if you created it for yourself) |
+| Ticket status changed / new comment | the other people on the ticket (creator, assignee), not the person who did it |
+| Leave requested · weekly-off change requested · face registered | all admins |
+| Leave approved/rejected · weekly off decided · face approved/rejected | the employee |
+| **12:00** (setting `checkInReminderAt`) | employees not checked in yet (skips leave, holidays, weekly off) |
+| **20:30** (setting `checkOutReminderAt`) | employees who checked in but not out |
+| Follow-up time reached | the assignee, once |
+| Due date passed | the assignee + admins, once |
+
+Every push also carries `data.type` and `data.screen` (+ `ticketId` / `leaveId` / `employeeId`), so the app knows which screen to open when tapped.
+Reminders can be switched off with `remindersEnabled: false` in Settings.
+Notifications older than 90 days are deleted automatically.
+
+### Firebase setup (one time)
+1. Go to https://console.firebase.google.com → **Add project** → name it `kreedum-crm`. You can turn Google Analytics off.
+2. **Project settings (gear icon) → Service accounts → Generate new private key.** A JSON file downloads.
+3. Rename it to `firebase-service-account.json` and put it in this project folder. It's already in `.gitignore`, so **it will never be pushed to GitHub. Never share this file.**
+4. In `.env`: `FIREBASE_SERVICE_ACCOUNT_PATH=./firebase-service-account.json`
+5. Restart. The log should say `Push notifications enabled (Firebase project: kreedum-crm)`.
+6. On the server later, use base64 instead of a file. In PowerShell:
+   `[Convert]::ToBase64String([IO.File]::ReadAllBytes("firebase-service-account.json"))`
+   and paste the output as `FIREBASE_SERVICE_ACCOUNT_BASE64=` in the server's `.env`.
+
+The Flutter app will be added to the same Firebase project (Android app → `google-services.json`).
+
 ---
 
 ## 4. Security built in
@@ -199,4 +243,4 @@ Permissions:
 - The last active admin can't be blocked or demoted, so you can't lock yourself out.
 
 ## 5. Coming next
-Push notifications (FCM) → Flutter app → deploy to the Oracle server at crm-api.kreedum.com.
+Flutter app → deploy to the Oracle server at crm-api.kreedum.com.

@@ -12,6 +12,7 @@ const { ApiError } = require('../utils/ApiError');
 const { averageEmbedding } = require('../utils/face');
 const { signUpload, assertOurPhoto } = require('../utils/cloudinary');
 const { localParts } = require('../utils/time');
+const { notify, notifyAdmins } = require('../services/notify');
 
 // GET /api/uploads/signature?purpose=face|attendance|ticket
 async function uploadSignature(req, res) {
@@ -39,7 +40,12 @@ async function registerMyFace(req, res) {
     registeredAt: new Date(),
   };
   await user.save();
-  // TODO (notifications step): tell admin a face is waiting for approval.
+  await notifyAdmins({
+    type: 'face_pending',
+    title: 'Face registration to approve',
+    body: `${user.name} registered their face. Check the photo and approve it.`,
+    data: { screen: 'employee', employeeId: user._id },
+  });
   res.json({ success: true, message: 'Face registered. Waiting for admin approval.', user: user.toPublic() });
 }
 
@@ -64,6 +70,7 @@ async function approveFace(req, res) {
   user.face.decidedAt = new Date();
   user.face.rejectedReason = undefined;
   await user.save();
+  await notify(user._id, { type: 'face_decided', title: 'Face approved', body: 'You can now check in with your face.', data: { screen: 'home' } });
   res.json({ success: true, message: `${user.name}'s face approved. They can now check in.`, employee: user.toPublic() });
 }
 
@@ -73,6 +80,7 @@ async function rejectFace(req, res) {
   if (user.face?.status !== 'pending') throw new ApiError(400, 'No face registration waiting for approval');
   user.face = { status: 'rejected', rejectedReason: req.valid.reason || 'Photo not clear, please register again', decidedAt: new Date() };
   await user.save();
+  await notify(user._id, { type: 'face_decided', title: 'Face registration rejected', body: `${user.face.rejectedReason}. Please register again.`, data: { screen: 'face' } });
   res.json({ success: true, message: 'Face rejected. The employee can register again.', employee: user.toPublic() });
 }
 

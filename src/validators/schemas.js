@@ -65,6 +65,9 @@ const updateSettings = z
       })
       .partial(),
     faceMatchThreshold: z.number().min(0.3).max(0.99),
+    remindersEnabled: z.boolean(),
+    checkInReminderAt: time,
+    checkOutReminderAt: time,
   })
   .partial();
 
@@ -178,7 +181,14 @@ const followUp = z.object({
   note: z.string().trim().max(300).optional(),
 });
 
+const notificationList = z.object({
+  unread: z.enum(['true', 'false']).transform((v) => v === 'true').optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(30),
+});
+
 module.exports = {
+  notificationList,
   leaveApply,
   leaveMine,
   leaveList,
