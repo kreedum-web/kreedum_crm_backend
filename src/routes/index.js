@@ -12,6 +12,9 @@ const settings = require('../controllers/settings.controller');
 const face = require('../controllers/face.controller');
 const attendance = require('../controllers/attendance.controller');
 const holidays = require('../controllers/holiday.controller');
+const leaves = require('../controllers/leave.controller');
+const tickets = require('../controllers/ticket.controller');
+const dashboard = require('../controllers/dashboard.controller');
 
 const router = Router();
 
@@ -51,14 +54,38 @@ router.delete('/holidays/:id', requireAuth, requireRole('admin'), holidays.remov
 router.get('/settings', requireAuth, settings.get);
 router.patch('/settings', requireAuth, requireRole('admin'), validate(s.updateSettings), settings.update);
 
-// ---- Employees (admin only) ----
+// ---- Leave ----
 const admin = [requireAuth, requireRole('admin')];
+router.post('/leaves', requireAuth, validate(s.leaveApply), leaves.apply);
+router.get('/leaves/me', requireAuth, validate(s.leaveMine, 'query'), leaves.mine);
+router.delete('/leaves/:id', requireAuth, leaves.cancel);
+router.get('/leaves', admin, validate(s.leaveList, 'query'), leaves.list);
+router.post('/leaves/:id/approve', admin, validate(s.leaveDecide), leaves.decide);
+router.post('/leaves/:id/reject', admin, validate(s.leaveDecide), leaves.decide);
+
+// ---- Tickets ----
+router.get('/tickets', requireAuth, validate(s.ticketList, 'query'), tickets.list);
+router.post('/tickets', requireAuth, validate(s.ticketCreate), tickets.create);
+router.get('/tickets/summary', requireAuth, validate(s.ticketSummaryQuery, 'query'), tickets.summary);
+router.get('/tickets/follow-ups', requireAuth, tickets.followUpsDue);
+router.get('/tickets/:id', requireAuth, tickets.getOne);
+router.patch('/tickets/:id', admin, validate(s.ticketUpdate), tickets.update);
+router.post('/tickets/:id/status', requireAuth, validate(s.ticketStatus), tickets.changeStatus);
+router.post('/tickets/:id/comments', requireAuth, validate(s.ticketComment), tickets.addComment);
+router.put('/tickets/:id/follow-up', requireAuth, validate(s.followUp), tickets.setFollowUp);
+router.delete('/tickets/:id/follow-up', requireAuth, tickets.clearFollowUp);
+
+// ---- Admin dashboard ----
+router.get('/dashboard', admin, dashboard.adminDashboard);
+
+// ---- Employees (admin only) ----
 router.get('/employees', admin, validate(s.listEmployees, 'query'), employees.list);
 router.post('/employees', admin, validate(s.createEmployee), employees.create);
 router.get('/employees/requests/weekly-off', admin, employees.pendingWeeklyOff);
 router.get('/employees/requests/faces', admin, face.pendingFaces);
 router.get('/attendance/today', admin, validate(s.todayQuery, 'query'), attendance.todayBoard);
 router.get('/employees/:id', admin, employees.getOne);
+router.get('/employees/:id/overview', admin, dashboard.employeeOverview);
 router.patch('/employees/:id', admin, validate(s.updateEmployee), employees.update);
 router.post('/employees/:id/block', admin, validate(s.block), employees.block);
 router.post('/employees/:id/unblock', admin, employees.unblock);

@@ -1,6 +1,6 @@
 // The attendance rules live here, separate from the HTTP code, so they are
 // easy to read and change.
-const { toMinutes, localParts, weekdayOf, datesOfMonth, fromMinutes } = require('../utils/time');
+const { toMinutes, localParts, weekdayOf, datesOfMonth, fromMinutes, datesBetween } = require('../utils/time');
 
 // Check-in time (minutes since midnight) -> status, using admin's settings.
 //   up to 12:30 -> present,  12:31–14:00 -> late,  after 14:00 -> half_day
@@ -35,8 +35,10 @@ function punchView(p) {
 // What one day looks like for one person, whether or not there is a record.
 //   record:   the Attendance document for that date (or undefined)
 //   holiday:  the Holiday document for that date (or undefined)
-function dayView({ date, record, holiday, user, today, startDate }) {
-  const base = { date, weekday: weekdayOf(date), holidayName: holiday?.name };
+//   leave:    the approved Leave covering that date (or undefined)
+function dayView({ date, record, holiday, leave, user, today, startDate }) {
+  const base = { date, weekday: weekdayOf(date), holidayName: holiday?.name,
+    leave: leave ? { id: leave._id, type: leave.type, reason: leave.reason } : null };
 
   if (record) {
     return {
@@ -56,6 +58,7 @@ function dayView({ date, record, holiday, user, today, startDate }) {
   let status = null; // null = nothing to show (future, or before they joined)
   if (holiday) status = 'holiday';
   else if (user.weeklyOff?.day === weekdayOf(date)) status = 'weekly_off';
+  else if (leave) status = 'leave';
   else if (date < startDate || date > today) status = null;
   else if (date === today) status = 'not_checked_in';
   else status = 'absent';
@@ -64,14 +67,22 @@ function dayView({ date, record, holiday, user, today, startDate }) {
 }
 
 // Builds the whole month for the calendar screen, plus the totals.
-function buildMonth({ month, user, records, holidays, settings, now = new Date() }) {
+// Approved leaves -> Map of date -> leave, e.g. a 3-day leave fills 3 dates.
+function leaveMap(leaves) {
+  const map = new Map();
+  for (const l of leaves) for (const d of datesBetween(l.from, l.to)) map.set(d, l);
+  return map;
+}
+
+function buildMonth({ month, user, records, holidays, leaves = [], settings, now = new Date() }) {
   const today = localParts(now, settings.timezone).date;
   const startDate = startDateOf(user, settings.timezone);
   const byDate = new Map(records.map((r) => [r.date, r]));
   const holidayByDate = new Map(holidays.map((h) => [h.date, h]));
+  const leaveByDate = leaveMap(leaves);
 
   const days = datesOfMonth(month).map((date) =>
-    dayView({ date, record: byDate.get(date), holiday: holidayByDate.get(date), user, today, startDate })
+    dayView({ date, record: byDate.get(date), holiday: holidayByDate.get(date), leave: leaveByDate.get(date), user, today, startDate })
   );
 
   const summary = { present: 0, late: 0, half_day: 0, absent: 0, leave: 0, weekly_off: 0, holiday: 0, workedMinutes: 0, missingCheckOut: 0 };
@@ -83,4 +94,4 @@ function buildMonth({ month, user, records, holidays, settings, now = new Date()
   return { month, today, days, summary };
 }
 
-module.exports = { statusForCheckIn, startDateOf, zonedToDate, dayView, buildMonth, punchView };
+module.exports = { leaveMap, statusForCheckIn, startDateOf, zonedToDate, dayView, buildMonth, punchView };

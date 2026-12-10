@@ -1,0 +1,78 @@
+// A piece of work assigned to someone: a task, a lead, a customer complaint...
+const mongoose = require('mongoose');
+
+const TYPES = ['task', 'lead', 'complaint', 'order_followup', 'other'];
+const PRIORITIES = ['low', 'medium', 'high', 'urgent'];
+// open -> in_progress -> waiting (on customer/supplier) -> done -> verified (admin checked it)
+const STATUSES = ['open', 'in_progress', 'waiting', 'done', 'verified', 'cancelled'];
+const ACTIVE = ['open', 'in_progress', 'waiting']; // still needs work
+
+const attachmentSchema = new mongoose.Schema({ url: String, name: String }, { _id: false });
+
+const ticketSchema = new mongoose.Schema(
+  {
+    number: { type: Number, required: true, unique: true }, // shown as T-12
+    title: { type: String, required: true, trim: true },
+    description: { type: String, trim: true },
+    type: { type: String, enum: TYPES, default: 'task' },
+    priority: { type: String, enum: PRIORITIES, default: 'medium' },
+    status: { type: String, enum: STATUSES, default: 'open' },
+
+    assignedTo: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+    createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+
+    dueAt: { type: Date }, // deadline
+    followUpAt: { type: Date }, // next reminder, e.g. "call customer again on 15 Dec"
+    followUpNote: { type: String, trim: true },
+
+    // Useful for leads / complaints / order follow-ups.
+    customer: {
+      name: { type: String, trim: true },
+      phone: { type: String, trim: true },
+    },
+    outcome: { type: String, enum: ['won', 'lost'] }, // for leads, set when done
+
+    attachments: [attachmentSchema],
+    doneAt: Date,
+    verifiedAt: Date,
+    lastActivityAt: { type: Date, default: Date.now },
+  },
+  { timestamps: true }
+);
+
+ticketSchema.index({ assignedTo: 1, status: 1 });
+ticketSchema.index({ status: 1, dueAt: 1 });
+
+ticketSchema.virtual('isOverdue').get(function isOverdue() {
+  return Boolean(this.dueAt && ACTIVE.includes(this.status) && this.dueAt < new Date());
+});
+
+ticketSchema.methods.toPublic = function toPublic() {
+  const person = (p) => (p && p.name ? { id: p._id, name: p.name } : p ? { id: p } : null);
+  return {
+    id: this._id,
+    number: this.number,
+    code: `T-${this.number}`,
+    title: this.title,
+    description: this.description,
+    type: this.type,
+    priority: this.priority,
+    status: this.status,
+    assignedTo: person(this.assignedTo),
+    createdBy: person(this.createdBy),
+    dueAt: this.dueAt,
+    isOverdue: this.isOverdue,
+    followUpAt: this.followUpAt,
+    followUpNote: this.followUpNote,
+    customer: this.customer?.name || this.customer?.phone ? this.customer : undefined,
+    outcome: this.outcome,
+    attachments: this.attachments,
+    doneAt: this.doneAt,
+    verifiedAt: this.verifiedAt,
+    lastActivityAt: this.lastActivityAt,
+    createdAt: this.createdAt,
+  };
+};
+
+const Ticket = mongoose.model('Ticket', ticketSchema);
+module.exports = { Ticket, TYPES, PRIORITIES, STATUSES, ACTIVE };

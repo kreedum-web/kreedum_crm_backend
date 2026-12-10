@@ -113,7 +113,83 @@ function checkTimeOrder(s) {
   return a <= b && b < c;
 }
 
+// ---- Leave ----
+const objectId = z.string().regex(/^[a-f\d]{24}$/i, 'Invalid id');
+const leaveApply = z.object({
+  from: date,
+  to: date.optional(),
+  type: z.enum(['full', 'half']).default('full'),
+  reason: z.string().trim().min(3, 'Please give a reason').max(300),
+});
+const leaveStatus = z.enum(['pending', 'approved', 'rejected', 'cancelled']);
+const leaveMine = z.object({ status: leaveStatus.optional() });
+const leaveList = z.object({ status: leaveStatus.optional(), user: objectId.optional() });
+const leaveDecide = z.object({ note: z.string().trim().max(300).optional() });
+
+// ---- Tickets ----
+const attachments = z.array(z.object({ url: photoUrl, name: z.string().trim().max(120).optional() })).max(10).default([]);
+const customer = z.object({ name: z.string().trim().max(80).optional(), phone: z.string().trim().max(20).optional() });
+const ticketType = z.enum(['task', 'lead', 'complaint', 'order_followup', 'other']);
+const priority = z.enum(['low', 'medium', 'high', 'urgent']);
+
+const ticketCreate = z.object({
+  title: z.string().trim().min(3, 'Title is too short').max(150),
+  description: z.string().trim().max(3000).optional(),
+  type: ticketType.default('task'),
+  priority: priority.default('medium'),
+  assignedTo: objectId.optional(), // employees can only leave this empty (= themselves)
+  dueAt: z.coerce.date().optional(),
+  customer: customer.optional(),
+  attachments,
+});
+
+const ticketUpdate = z.object({
+  title: z.string().trim().min(3).max(150),
+  description: z.string().trim().max(3000),
+  type: ticketType,
+  priority,
+  assignedTo: objectId,
+  dueAt: z.coerce.date().nullable(),
+  customer,
+}).partial().refine((o) => Object.keys(o).length > 0, 'Nothing to update');
+
+const ticketList = z.object({
+  status: z.string().regex(/^(active|[a-z_]+(,[a-z_]+)*)$/, 'Invalid status filter').optional(),
+  assignedTo: objectId.optional(),
+  type: ticketType.optional(),
+  priority: priority.optional(),
+  overdue: z.enum(['true', 'false']).transform((v) => v === 'true').optional(),
+  search: z.string().trim().max(80).optional(),
+  sort: z.enum(['recent', 'due']).default('recent'),
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(30),
+});
+const ticketSummaryQuery = z.object({ assignedTo: objectId.optional() });
+
+const ticketStatus = z.object({
+  status: z.enum(['open', 'in_progress', 'waiting', 'done', 'verified', 'cancelled']),
+  note: z.string().trim().max(1000).optional(),
+  outcome: z.enum(['won', 'lost']).optional(),
+  attachments,
+});
+const ticketComment = z.object({ text: z.string().trim().min(1, 'Write something').max(2000), attachments });
+const followUp = z.object({
+  at: z.coerce.date().refine((d) => d > new Date(Date.now() - 60000), 'Follow-up time must be in the future'),
+  note: z.string().trim().max(300).optional(),
+});
+
 module.exports = {
+  leaveApply,
+  leaveMine,
+  leaveList,
+  leaveDecide,
+  ticketCreate,
+  ticketUpdate,
+  ticketList,
+  ticketSummaryQuery,
+  ticketStatus,
+  ticketComment,
+  followUp,
   login,
   changePassword,
   createEmployee,

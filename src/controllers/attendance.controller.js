@@ -3,6 +3,7 @@ const mongoose = require('mongoose');
 const User = require('../models/User');
 const Attendance = require('../models/Attendance');
 const Holiday = require('../models/Holiday');
+const Leave = require('../models/Leave');
 const Settings = require('../models/Settings');
 const { ApiError } = require('../utils/ApiError');
 const { localParts, toMinutes, weekdayOf } = require('../utils/time');
@@ -121,20 +122,22 @@ async function checkOut(req, res) {
 
 async function monthFor(user, month, settings) {
   const m = month || localParts(new Date(), settings.timezone).date.slice(0, 7);
-  const [records, holidays] = await Promise.all([
+  const [records, holidays, leaves] = await Promise.all([
     Attendance.find({ user: user._id, date: { $gte: `${m}-01`, $lte: `${m}-31` } }),
     Holiday.find({ date: { $gte: `${m}-01`, $lte: `${m}-31` } }),
+    Leave.find({ user: user._id, status: 'approved', from: { $lte: `${m}-31` }, to: { $gte: `${m}-01` } }),
   ]);
-  return svc.buildMonth({ month: m, user, records, holidays, settings });
+  return svc.buildMonth({ month: m, user, records, holidays, leaves, settings });
 }
 
 async function dayFor(user, date, settings) {
-  const [record, holiday] = await Promise.all([
+  const [record, holiday, leave] = await Promise.all([
     Attendance.findOne({ user: user._id, date }),
     Holiday.findOne({ date }),
+    Leave.findOne({ user: user._id, status: 'approved', from: { $lte: date }, to: { $gte: date } }),
   ]);
   const today = localParts(new Date(), settings.timezone).date;
-  return svc.dayView({ date, record, holiday, user, today, startDate: svc.startDateOf(user, settings.timezone) });
+  return svc.dayView({ date, record, holiday, leave, user, today, startDate: svc.startDateOf(user, settings.timezone) });
 }
 
 // GET /api/attendance/me/today  – what the Home screen needs
@@ -194,21 +197,23 @@ async function employeeDay(req, res) {
   res.json({ success: true, employee: user.toPublic(), day: await dayFor(user, date, settings) });
 }
 
-// GET /api/attendance/today?date=2026-12-10   (admin's live board)
-async function todayBoard(req, res) {
+// Builds the live board for one date (used by the board and the admin dashboard).
+async function buildTodayBoard(dateParam) {
   const settings = await Settings.get();
   const today = localParts(new Date(), settings.timezone).date;
-  const date = req.valid.date || today;
+  const date = dateParam || today;
 
-  const [users, records, holiday] = await Promise.all([
+  const [users, records, holiday, leaves] = await Promise.all([
     User.find({ role: 'employee', status: 'active' }).sort({ name: 1 }),
     Attendance.find({ date }),
     Holiday.findOne({ date }),
+    Leave.find({ status: 'approved', from: { $lte: date }, to: { $gte: date } }),
   ]);
   const byUser = new Map(records.map((r) => [String(r.user), r]));
+  const leaveByUser = new Map(leaves.map((l) => [String(l.user), l]));
 
   const rows = users.map((u) => {
-    const day = svc.dayView({ date, record: byUser.get(String(u._id)), holiday, user: u, today,
+    const day = svc.dayView({ date, record: byUser.get(String(u._id)), holiday, leave: leaveByUser.get(String(u._id)), user: u, today,
       startDate: svc.startDateOf(u, settings.timezone) });
     return { employee: { id: u._id, name: u.name, designation: u.designation, photoUrl: u.face?.photoUrl },
       status: day.status, checkIn: day.checkIn?.localTime || null, checkOut: day.checkOut?.localTime || null,
@@ -217,7 +222,12 @@ async function todayBoard(req, res) {
 
   const counts = {};
   for (const r of rows) counts[r.status || 'none'] = (counts[r.status || 'none'] || 0) + 1;
-  res.json({ success: true, date, holidayName: holiday?.name, counts, employees: rows });
+  return { date, holidayName: holiday?.name, counts, employees: rows };
+}
+
+// GET /api/attendance/today?date=2026-12-10   (admin's live board)
+async function todayBoard(req, res) {
+  res.json({ success: true, ...(await buildTodayBoard(req.valid.date)) });
 }
 
 // PUT /api/employees/:id/attendance/:date   { status?, checkIn?: "HH:mm", checkOut?: "HH:mm", note }
@@ -263,4 +273,4 @@ async function adminEditDay(req, res) {
     day: svc.dayView({ date, record, holiday, user, today, startDate: svc.startDateOf(user, settings.timezone) }) });
 }
 
-module.exports = { checkIn, checkOut, myToday, myMonth, myDay, employeeMonth, employeeDay, todayBoard, adminEditDay };
+module.exports = { buildTodayBoard, monthFor, checkIn, checkOut, myToday, myMonth, myDay, employeeMonth, employeeDay, todayBoard, adminEditDay };

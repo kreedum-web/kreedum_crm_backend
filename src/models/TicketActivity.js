@@ -1,0 +1,35 @@
+// The timeline of a ticket: every comment and every change, with who and when.
+// This is what answers "what happened to the work I assigned?".
+const mongoose = require('mongoose');
+
+const activitySchema = new mongoose.Schema(
+  {
+    ticket: { type: mongoose.Schema.Types.ObjectId, ref: 'Ticket', required: true },
+    by: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+    // created | comment | status | assigned | priority | due | follow_up | edited
+    kind: { type: String, required: true },
+    text: { type: String, trim: true }, // the comment, or a note with a change
+    from: { type: String }, // old value (for changes)
+    to: { type: String }, // new value
+    attachments: [{ url: String, name: String, _id: false }],
+  },
+  { timestamps: { createdAt: true, updatedAt: false } }
+);
+
+activitySchema.index({ ticket: 1, createdAt: 1 });
+
+activitySchema.methods.toPublic = function toPublic() {
+  const b = this.by;
+  return {
+    id: this._id,
+    kind: this.kind,
+    by: b && b.name ? { id: b._id, name: b.name } : { id: b },
+    text: this.text,
+    from: this.from,
+    to: this.to,
+    attachments: this.attachments,
+    at: this.createdAt,
+  };
+};
+
+module.exports = mongoose.model('TicketActivity', activitySchema);

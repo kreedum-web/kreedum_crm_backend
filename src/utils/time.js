@@ -43,4 +43,16 @@ function datesOfMonth(month) {
   return Array.from({ length: count }, (_, i) => `${month}-${String(i + 1).padStart(2, '0')}`);
 }
 
-module.exports = { TIME_REGEX, DATE_REGEX, MONTH_REGEX, WEEK_DAYS, toMinutes, fromMinutes, localParts, weekdayOf, datesOfMonth };
+// '2026-12-30', '2027-01-02' -> ['2026-12-30', '2026-12-31', '2027-01-01', '2027-01-02']
+function datesBetween(from, to) {
+  const out = [];
+  const [y, m, d] = from.split('-').map(Number);
+  for (let i = 0; ; i += 1) {
+    const ds = new Date(Date.UTC(y, m - 1, d + i)).toISOString().slice(0, 10);
+    if (ds > to || i > 366) break;
+    out.push(ds);
+  }
+  return out;
+}
+
+module.exports = { datesBetween, TIME_REGEX, DATE_REGEX, MONTH_REGEX, WEEK_DAYS, toMinutes, fromMinutes, localParts, weekdayOf, datesOfMonth };

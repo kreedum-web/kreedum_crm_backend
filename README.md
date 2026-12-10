@@ -3,6 +3,7 @@
 The server for Kreedum's in-house app: employee accounts, attendance, tickets, leave.
 **Part 1:** login, admin/employee roles, managing employees, blocking, weekly off, settings.
 **Part 2:** face registration + approval, check-in/check-out, attendance calendar, today board, holidays, admin fixes.
+**Part 3:** leave requests + approval, tickets (status, comments, timeline, follow-ups, overdue), admin dashboard, employee overview.
 
 Tech: Node.js + Express 5 + MongoDB (Mongoose) + JWT login.
 
@@ -48,6 +49,10 @@ src/
   models/Settings.js   shift times, late/half-day rules, office location, face threshold
   models/Attendance.js one record per employee per day they checked in
   models/Holiday.js    company holidays
+  models/Leave.js      leave requests
+  models/Ticket.js     tickets (work items) + their statuses
+  models/TicketActivity.js  the timeline of each ticket (comments + changes)
+  models/Counter.js    gives tickets short numbers: T-1, T-2 …
   services/attendance.service.js   the attendance RULES (status, calendar building)
   utils/face.js        compares face embeddings (cosine similarity)
   utils/geo.js         distance between two GPS points
@@ -110,7 +115,7 @@ Defaults: shift 11:00, late after 12:30, half day after 14:00, radius 150 m.
 ### Face (Part 2)
 | Method | URL | Who | Body / notes |
 |---|---|---|---|
-| GET | `/api/uploads/signature?purpose=face\|attendance` | logged in | returns what the app needs to upload a selfie straight to Cloudinary |
+| GET | `/api/uploads/signature?purpose=face\|attendance\|ticket` | logged in | returns what the app needs to upload a selfie straight to Cloudinary |
 | POST | `/api/me/face` | employee | `{ embeddings: [[...192 numbers], ...1–5], photoUrl }` → status `pending` |
 | GET | `/api/employees/requests/faces` | admin | faces waiting for approval |
 | POST | `/api/employees/:id/face/approve` · `/reject` `{reason?}` · `/reset` | admin | |
@@ -142,6 +147,47 @@ Defaults: shift 11:00, late after 12:30, half day after 14:00, radius 150 m.
 
 Known simplification: the calendar uses the employee's *current* weekly off for past weeks too.
 
+### Leave (Part 3)
+| Method | URL | Who | Body / notes |
+|---|---|---|---|
+| POST | `/api/leaves` | employee | `{ from, to?, type: "full"\|"half", reason }`; half day = one date only |
+| GET | `/api/leaves/me?status=` | employee | my requests |
+| DELETE | `/api/leaves/:id` | employee | cancel while still pending |
+| GET | `/api/leaves?status=pending&user=` | admin | |
+| POST | `/api/leaves/:id/approve` · `/reject` | admin | `{ note? }` |
+
+Rules: every request needs approval (no limit) · up to 2 days back-dated · max 30 days · no overlapping pending/approved requests.
+Approved leave shows as `leave` (blue) on the calendar and the today board, never as absent.
+
+### Tickets (Part 3)
+| Method | URL | Who | Body / notes |
+|---|---|---|---|
+| POST | `/api/tickets` | anyone | `{ title, description?, type, priority, assignedTo?, dueAt?, customer?: {name, phone}, attachments? }` |
+| GET | `/api/tickets?status=active\|open,waiting&assignedTo=&type=&priority=&overdue=true&search=&sort=recent\|due&page=&limit=` | anyone | employees only see their own |
+| GET | `/api/tickets/summary?assignedTo=` | anyone | counts: active, overdue, due today, follow-ups due, done last 7 days |
+| GET | `/api/tickets/follow-ups` | anyone | follow-ups due today or earlier |
+| GET | `/api/tickets/:id` | anyone (if theirs) | ticket + full timeline |
+| PATCH | `/api/tickets/:id` | admin | edit, reassign, priority, due date |
+| POST | `/api/tickets/:id/status` | anyone (if theirs) | `{ status, note?, attachments?, outcome? }` |
+| POST | `/api/tickets/:id/comments` | anyone (if theirs) | `{ text, attachments? }` |
+| PUT / DELETE | `/api/tickets/:id/follow-up` | anyone (if theirs) | `{ at, note? }` |
+
+Types: `task`, `lead`, `complaint`, `order_followup`, `other` · Priorities: `low`, `medium`, `high`, `urgent`
+Statuses: `open → in_progress → waiting → done → verified` (+ `cancelled`)
+
+Permissions:
+- Employees create tickets only for themselves, and see only tickets assigned to or created by them.
+- Employees can move their own tickets between open / in progress / waiting / done.
+- **Done** needs a note or photo as proof. A **lead** also needs an outcome: `won` or `lost`.
+- Only admin can verify, cancel, reopen, reassign, or change priority and due date.
+- Every change is written to the timeline with who and when.
+
+### Dashboards (Part 3)
+| Method | URL | Who | Notes |
+|---|---|---|---|
+| GET | `/api/dashboard` | admin | Home tab: today's counts, pending leaves/faces/weekly-off, ticket numbers |
+| GET | `/api/employees/:id/overview` | admin | top of the employee profile: today, this month's attendance, tickets, leaves |
+
 ---
 
 ## 4. Security built in
@@ -153,4 +199,4 @@ Known simplification: the calendar uses the employee's *current* weekly off for 
 - The last active admin can't be blocked or demoted, so you can't lock yourself out.
 
 ## 5. Coming next
-Leave requests → tickets → push notifications → Flutter app.
+Push notifications (FCM) → Flutter app → deploy to the Oracle server at crm-api.kreedum.com.

@@ -13,11 +13,12 @@ const { averageEmbedding } = require('../utils/face');
 const { signUpload, assertOurPhoto } = require('../utils/cloudinary');
 const { localParts } = require('../utils/time');
 
-// GET /api/uploads/signature?purpose=face|attendance
+// GET /api/uploads/signature?purpose=face|attendance|ticket
 async function uploadSignature(req, res) {
-  const purpose = req.query.purpose === 'face' ? 'face' : 'attendance';
+  const purpose = ['face', 'attendance', 'ticket'].includes(req.query.purpose) ? req.query.purpose : 'attendance';
   const month = localParts(new Date(), 'Asia/Kolkata').date.slice(0, 7);
-  const folder = purpose === 'face' ? `faces/${req.user._id}` : `attendance/${month}`;
+  const folders = { face: `faces/${req.user._id}`, attendance: `attendance/${month}`, ticket: `tickets/${month}` };
+  const folder = folders[purpose];
   res.json({ success: true, upload: signUpload(folder) });
 }
 
