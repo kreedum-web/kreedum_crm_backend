@@ -21,9 +21,11 @@ const settingsSchema = new mongoose.Schema(
     },
 
     // How similar the check-in face must be to the registered face (0–1).
-    // Higher = stricter. Tune after real testing: if genuine employees get
-    // rejected, lower it a little; if it ever accepts the wrong person, raise it.
-    faceMatchThreshold: { type: Number, default: 0.7, min: 0.3, max: 0.99 },
+    // Tuned for the app's face model (face_detection_tflite, 256-number embeddings,
+    // whose authors suggest 0.34 as the "same person" cut-off). 0.45 is a bit stricter.
+    // If genuine employees get rejected, lower it a little; if it ever accepts the
+    // wrong person, raise it. The admin can change it in the app's settings.
+    faceMatchThreshold: { type: Number, default: 0.45, min: 0.3, max: 0.99 },
 
     // Daily reminder notifications.
     remindersEnabled: { type: Boolean, default: true },
