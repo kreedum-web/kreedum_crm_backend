@@ -27,6 +27,10 @@ const settingsSchema = new mongoose.Schema(
     // wrong person, raise it. The admin can change it in the app's settings.
     faceMatchThreshold: { type: Number, default: 0.45, min: 0.3, max: 0.99 },
 
+    // Check-in/out selfies are deleted from Cloudinary after this many days
+    // (keeps the free Cloudinary plan from filling up). Face photos are kept.
+    selfieRetentionDays: { type: Number, default: 30, min: 7, max: 365 },
+
     // Daily reminder notifications.
     remindersEnabled: { type: Boolean, default: true },
     checkInReminderAt: { type: String, default: '12:00' }, // to those not checked in yet

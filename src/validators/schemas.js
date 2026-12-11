@@ -50,6 +50,7 @@ const block = z.object({ reason: z.string().trim().max(200).optional() });
 const resetPassword = z.object({ newPassword: password });
 const weeklyOffRequest = z.object({ day: weekDay });
 const fcmToken = z.object({ fcmToken: z.string().min(10).max(4096) });
+const profilePhoto = z.object({ photoUrl: z.url().startsWith('https://', 'Photo must be an https link') });
 
 const updateSettings = z
   .object({
@@ -66,6 +67,7 @@ const updateSettings = z
       .partial(),
     faceMatchThreshold: z.number().min(0.3).max(0.99),
     remindersEnabled: z.boolean(),
+    selfieRetentionDays: z.number().int().min(7).max(365),
     checkInReminderAt: time,
     checkOutReminderAt: time,
   })
@@ -209,6 +211,7 @@ module.exports = {
   resetPassword,
   weeklyOffRequest,
   fcmToken,
+  profilePhoto,
   updateSettings,
   checkTimeOrder,
   faceRegister,

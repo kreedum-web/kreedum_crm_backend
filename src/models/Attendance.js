@@ -33,6 +33,7 @@ const attendanceSchema = new mongoose.Schema(
     },
     workedMinutes: { type: Number },
     onOffDay: { type: Boolean, default: false }, // worked on their weekly off or a holiday
+    photosDeletedAt: { type: Date }, // selfies removed from Cloudinary after the retention period
 
     // If the admin changes anything, we keep a note of who and why.
     adminEdit: {

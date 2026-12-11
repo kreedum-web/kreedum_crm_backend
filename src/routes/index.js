@@ -33,6 +33,8 @@ router.post('/auth/change-password', requireAuth, validate(s.changePassword), au
 router.get('/me', requireAuth, me.getMe);
 router.put('/me/fcm-token', requireAuth, validate(s.fcmToken), me.saveFcmToken);
 router.delete('/me/fcm-token', requireAuth, me.clearFcmToken);
+router.put('/me/photo', requireAuth, validate(s.profilePhoto), me.setPhoto);
+router.delete('/me/photo', requireAuth, me.clearPhoto);
 router.post('/me/weekly-off', requireAuth, validate(s.weeklyOffRequest), me.requestWeeklyOff);
 router.delete('/me/weekly-off/request', requireAuth, me.cancelWeeklyOffRequest);
 router.post('/me/face', requireAuth, validate(s.faceRegister), face.registerMyFace);

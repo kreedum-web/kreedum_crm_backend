@@ -2,6 +2,7 @@
 const { ApiError } = require('../utils/ApiError');
 const { WEEK_DAYS } = require('../utils/time');
 const { notifyAdmins } = require('../services/notify');
+const { assertOurPhoto } = require('../utils/cloudinary');
 
 // GET /api/me
 async function getMe(req, res) {
@@ -53,6 +54,21 @@ async function cancelWeeklyOffRequest(req, res) {
   res.json({ success: true, user: user.toPublic() });
 }
 
+// PUT /api/me/photo   { photoUrl }   (my profile picture)
+async function setPhoto(req, res) {
+  assertOurPhoto(req.valid.photoUrl);
+  req.user.photoUrl = req.valid.photoUrl;
+  await req.user.save();
+  res.json({ success: true, user: req.user.toPublic() });
+}
+
+// DELETE /api/me/photo   (go back to using the face photo)
+async function clearPhoto(req, res) {
+  req.user.photoUrl = undefined;
+  await req.user.save();
+  res.json({ success: true, user: req.user.toPublic() });
+}
+
 // DELETE /api/me/fcm-token   (the app calls this on logout, so the phone stops getting pushes)
 async function clearFcmToken(req, res) {
   req.user.fcmToken = undefined;
@@ -60,4 +76,4 @@ async function clearFcmToken(req, res) {
   res.json({ success: true });
 }
 
-module.exports = { clearFcmToken, getMe, saveFcmToken, requestWeeklyOff, cancelWeeklyOffRequest };
+module.exports = { setPhoto, clearPhoto, clearFcmToken, getMe, saveFcmToken, requestWeeklyOff, cancelWeeklyOffRequest };

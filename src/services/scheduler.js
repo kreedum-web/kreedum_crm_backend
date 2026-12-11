@@ -13,6 +13,7 @@ const { Ticket, ACTIVE } = require('../models/Ticket');
 const { claimOnce } = require('../models/JobRun');
 const { localParts, toMinutes } = require('../utils/time');
 const { notifyUsers } = require('./notify');
+const { deletePhotos, isConfigured: cloudinaryConfigured } = require('../utils/cloudinary');
 
 const WINDOW_MINUTES = 60;
 const inWindow = (nowMin, at) => nowMin >= toMinutes(at) && nowMin < toMinutes(at) + WINDOW_MINUTES;
@@ -90,16 +91,50 @@ async function overdueAlerts(now) {
   return overdue.length;
 }
 
+// Once a day: delete check-in/out selfies older than the retention period from
+// Cloudinary, and remove the links from the records. Times and status are kept.
+async function selfieCleanup(now, settings) {
+  if (!cloudinaryConfigured()) return 0;
+  const { date } = localParts(now, settings.timezone);
+  if (!(await claimOnce(`selfie-cleanup:${date}`))) return 0;
+
+  const days = settings.selfieRetentionDays || 30;
+  const [y, m, d] = date.split('-').map(Number);
+  const cutoff = new Date(Date.UTC(y, m - 1, d - days)).toISOString().slice(0, 10); // keep dates >= cutoff
+
+  const old = await Attendance.find({
+    date: { $lt: cutoff },
+    $or: [{ 'checkIn.photoUrl': { $ne: null } }, { 'checkOut.photoUrl': { $ne: null } }],
+  }).limit(2000);
+  if (!old.length) return 0;
+
+  const urls = old.flatMap((r) => [r.checkIn?.photoUrl, r.checkOut?.photoUrl]).filter(Boolean);
+  await deletePhotos(urls); // throws if Cloudinary fails: then links are kept and we retry tomorrow
+  for (const r of old) {
+    if (r.checkIn) r.checkIn.photoUrl = undefined;
+    if (r.checkOut) r.checkOut.photoUrl = undefined;
+    r.photosDeletedAt = now;
+    await r.save();
+  }
+  console.log(`Selfie cleanup: removed ${urls.length} photos older than ${days} days`);
+  return urls.length;
+}
+
 // One pass of all checks. Exported so it can be tested with a fake "now".
 async function runReminders(now = new Date()) {
   const settings = await Settings.get();
-  const result = { checkIn: 0, checkOut: 0, followUps: 0, overdue: 0 };
+  const result = { checkIn: 0, checkOut: 0, followUps: 0, overdue: 0, selfiesDeleted: 0 };
   if (settings.remindersEnabled) {
     result.checkIn = await checkInReminder(now, settings);
     result.checkOut = await checkOutReminder(now, settings);
   }
   result.followUps = await followUpReminders(now);
   result.overdue = await overdueAlerts(now);
+  try {
+    result.selfiesDeleted = await selfieCleanup(now, settings);
+  } catch (err) {
+    console.error('Selfie cleanup failed (will retry tomorrow):', err.message);
+  }
   return result;
 }
 

@@ -30,7 +30,10 @@ const userSchema = new mongoose.Schema(
       requestedAt: { type: Date },
     },
 
-    // Filled in during the face-attendance step (next part of the build).
+    // Profile photo chosen by the person. If empty, the approved face photo is used.
+    photoUrl: { type: String },
+
+    // Face registration for check-in (photo is kept: admin needs it to approve).
     face: {
       status: { type: String, enum: ['none', 'pending', 'approved', 'rejected'], default: 'none' },
       embedding: { type: [Number], select: false },
@@ -75,6 +78,8 @@ userSchema.methods.toPublic = function toPublic() {
     status: this.status,
     blockedReason: this.blockedReason,
     weeklyOff: this.weeklyOff,
+    // The picture to show for this person anywhere in the app.
+    photoUrl: this.photoUrl || this.face?.photoUrl,
     face: {
       status: this.face?.status || 'none',
       photoUrl: this.face?.photoUrl,

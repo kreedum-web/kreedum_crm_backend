@@ -50,6 +50,7 @@ function dayView({ date, record, holiday, leave, user, today, startDate }) {
       onOffDay: record.onOffDay || false,
       missingCheckOut: Boolean(record.checkIn && !record.checkOut && date < today),
       adminEdited: Boolean(record.adminEdit?.at),
+      photosDeleted: Boolean(record.photosDeletedAt), // selfies removed after the retention period
       adminNote: record.adminEdit?.note,
       recordId: record._id,
     };

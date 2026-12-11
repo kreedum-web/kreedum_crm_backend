@@ -14,13 +14,20 @@ const { signUpload, assertOurPhoto } = require('../utils/cloudinary');
 const { localParts } = require('../utils/time');
 const { notify, notifyAdmins } = require('../services/notify');
 
-// GET /api/uploads/signature?purpose=face|attendance|ticket
+// GET /api/uploads/signature?purpose=face|attendance|ticket|profile
 async function uploadSignature(req, res) {
-  const purpose = ['face', 'attendance', 'ticket'].includes(req.query.purpose) ? req.query.purpose : 'attendance';
+  const purpose = ['face', 'attendance', 'ticket', 'profile'].includes(req.query.purpose) ? req.query.purpose : 'attendance';
   const month = localParts(new Date(), 'Asia/Kolkata').date.slice(0, 7);
-  const folders = { face: `faces/${req.user._id}`, attendance: `attendance/${month}`, ticket: `tickets/${month}` };
-  const folder = folders[purpose];
-  res.json({ success: true, upload: signUpload(folder) });
+  const folders = {
+    face: `faces/${req.user._id}`,
+    attendance: `attendance/${month}`,
+    ticket: `tickets/${month}`,
+    profile: `profiles/${req.user._id}`,
+  };
+  // Cloudinary shrinks the photo as it arrives, so we store ~50-100 KB instead of
+  // ~300 KB. Selfies don't need to be bigger than 600 px; ticket photos keep more detail.
+  const sizes = { face: 600, attendance: 600, profile: 400, ticket: 1280 };
+  res.json({ success: true, upload: signUpload(folders[purpose], { maxSize: sizes[purpose] }) });
 }
 
 // POST /api/me/face   { embeddings: [[...], [...], [...]], photoUrl }
