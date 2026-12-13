@@ -4,6 +4,29 @@ const User = require('../models/User');
 const { ApiError } = require('../utils/ApiError');
 const { notify } = require('../services/notify');
 const { WEEK_DAYS } = require('../utils/time');
+const govIdUtil = require('../utils/govId');
+const { Department, ensureDefaults } = require('../models/Department');
+
+// Department must be one from the admin's list (stored by its proper name).
+async function checkDepartment(name) {
+  if (name === undefined || name === '') return undefined;
+  await ensureDefaults();
+  const dep = await Department.findOne({ key: name.trim().toLowerCase() });
+  if (!dep) throw new ApiError(400, `Unknown department "${name}". Add it in Settings → Departments first.`);
+  return dep.name;
+}
+
+// Saves a government ID; turns "already used" into a clear message.
+async function saveWithGovId(user) {
+  try {
+    await user.save();
+  } catch (err) {
+    if (err.code === 11000 && JSON.stringify(err.keyValue || err.keyPattern || {}).includes('govId')) {
+      throw new ApiError(409, 'This government ID is already registered to another person');
+    }
+    throw err;
+  }
+}
 
 async function findUserOr404(id) {
   if (!mongoose.isValidObjectId(id)) throw new ApiError(400, 'Invalid id');
@@ -38,11 +61,17 @@ async function list(req, res) {
 
 // POST /api/employees
 async function create(req, res) {
-  const { password, weeklyOffDay, ...data } = req.valid;
+  const { password, weeklyOffDay, govIdType, govIdNumber, ...data } = req.valid;
+  const role = data.role || 'employee';
+  if (role === 'employee' && (!govIdType || !govIdNumber)) {
+    throw new ApiError(400, "Enter the employee's government ID (Aadhaar, PAN, …)");
+  }
+  data.department = await checkDepartment(data.department);
   const user = new User(data);
   if (weeklyOffDay !== undefined) user.weeklyOff = { day: weeklyOffDay };
+  if (govIdType && govIdNumber) user.govId = govIdUtil.prepare(govIdType, govIdNumber, req.user._id);
   await user.setPassword(password);
-  await user.save(); // a duplicate phone is caught by the error middleware (409)
+  await saveWithGovId(user); // a duplicate phone is caught by the error middleware (409)
   res.status(201).json({ success: true, employee: user.toPublic() });
 }
 
@@ -60,12 +89,32 @@ async function update(req, res) {
 
   if (data.role === 'employee' && user.role === 'admin') await ensureAnotherActiveAdmin(user);
 
+  if (data.department !== undefined) data.department = await checkDepartment(data.department);
   Object.assign(user, data);
   if (weeklyOffDay !== undefined) {
     user.weeklyOff = { day: weeklyOffDay }; // admin sets it directly, clears any request
   }
   await user.save();
   res.json({ success: true, employee: user.toPublic() });
+}
+
+// POST /api/employees/:id/gov-id   { type, number }
+// Only for people who don't have one yet (e.g. added before this feature). Once set, it can never change.
+async function setGovId(req, res) {
+  const user = await findUserOr404(req.params.id);
+  if (user.govId?.type) throw new ApiError(409, 'Government ID is already set and cannot be changed');
+  user.govId = govIdUtil.prepare(req.valid.type, req.valid.number, req.user._id);
+  await saveWithGovId(user);
+  res.json({ success: true, message: 'Government ID saved', employee: user.toPublic() });
+}
+
+// GET /api/employees/:id/gov-id   (admin: see the full number)
+async function revealGovId(req, res) {
+  if (!mongoose.isValidObjectId(req.params.id)) throw new ApiError(400, 'Invalid id');
+  const user = await User.findById(req.params.id).select('+govId.enc');
+  if (!user) throw new ApiError(404, 'Employee not found');
+  if (!user.govId?.type) throw new ApiError(404, 'No government ID saved');
+  res.json({ success: true, govId: { ...govIdUtil.masked(user.govId), number: govIdUtil.reveal(user.govId) } });
 }
 
 // POST /api/employees/:id/block   { reason? }
@@ -137,4 +186,14 @@ async function pendingWeeklyOff(_req, res) {
   res.json({ success: true, count: users.length, employees: users.map((u) => u.toPublic()) });
 }
 
-module.exports = { list, create, getOne, update, block, unblock, resetPassword, resetDevice, decideWeeklyOff, pendingWeeklyOff };
+// GET /api/people   (everyone: colleagues to assign a ticket to)
+// Only names, departments and photos: no phone numbers or other personal details.
+async function directory(_req, res) {
+  const users = await User.find({ status: 'active' }).sort({ name: 1 });
+  res.json({
+    success: true,
+    people: users.map((u) => ({ id: u._id, name: u.name, department: u.department, role: u.role, photoUrl: u.photoUrl || u.face?.photoUrl })),
+  });
+}
+
+module.exports = { directory, setGovId, revealGovId, list, create, getOne, update, block, unblock, resetPassword, resetDevice, decideWeeklyOff, pendingWeeklyOff };

@@ -1,6 +1,7 @@
 // One document per person who can log in: the admin(s) and every employee.
 const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
+const govIdUtil = require('../utils/govId');
 
 const userSchema = new mongoose.Schema(
   {
@@ -28,6 +29,17 @@ const userSchema = new mongoose.Schema(
       day: { type: Number, min: 0, max: 6 },
       requestedDay: { type: Number, min: 0, max: 6 },
       requestedAt: { type: Date },
+    },
+
+    // Government ID. Set once when the employee is added and NEVER changed after that
+    // (there is no API to edit it). The number is encrypted; `hash` stops duplicates.
+    govId: {
+      type: { type: String },
+      last4: { type: String },
+      enc: { type: String, select: false },
+      hash: { type: String, select: false },
+      setAt: { type: Date },
+      setBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
     },
 
     // Profile photo chosen by the person. If empty, the approved face photo is used.
@@ -78,6 +90,7 @@ userSchema.methods.toPublic = function toPublic() {
     status: this.status,
     blockedReason: this.blockedReason,
     weeklyOff: this.weeklyOff,
+    govId: govIdUtil.masked(this.govId), // e.g. { label: 'Aadhaar', masked: 'XXXX XXXX 1234' } or null
     // The picture to show for this person anywhere in the app.
     photoUrl: this.photoUrl || this.face?.photoUrl,
     face: {
@@ -93,5 +106,7 @@ userSchema.methods.toPublic = function toPublic() {
 };
 
 userSchema.index({ role: 1, status: 1 });
+// One government ID can belong to only one person.
+userSchema.index({ 'govId.hash': 1 }, { unique: true, partialFilterExpression: { 'govId.hash': { $type: 'string' } } });
 
 module.exports = mongoose.model('User', userSchema);

@@ -3,11 +3,16 @@ const mongoose = require('mongoose');
 
 const TYPES = ['task', 'lead', 'complaint', 'order_followup', 'other'];
 const PRIORITIES = ['low', 'medium', 'high', 'urgent'];
-// open -> in_progress -> waiting (on customer/supplier) -> done -> verified (admin checked it)
-const STATUSES = ['open', 'in_progress', 'waiting', 'done', 'verified', 'cancelled'];
+// Created by an employee -> pending_approval -> (admin approves) open / (admin rejects) rejected.
+// open -> in_progress -> waiting (on customer/supplier) -> done (= submitted for admin review)
+//   -> verified (admin reviewed and closed it: "Completed").
+const STATUSES = ['pending_approval', 'open', 'in_progress', 'waiting', 'done', 'verified', 'cancelled', 'rejected'];
 const ACTIVE = ['open', 'in_progress', 'waiting']; // still needs work
 
-const attachmentSchema = new mongoose.Schema({ url: String, name: String }, { _id: false });
+const attachmentSchema = new mongoose.Schema(
+  { url: String, name: String, type: { type: String, enum: ['image', 'pdf'], default: 'image' } },
+  { _id: false }
+);
 
 const ticketSchema = new mongoose.Schema(
   {
@@ -33,6 +38,8 @@ const ticketSchema = new mongoose.Schema(
     outcome: { type: String, enum: ['won', 'lost'] }, // for leads, set when done
 
     attachments: [attachmentSchema],
+    approvedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    approvedAt: Date,
     doneAt: Date,
     verifiedAt: Date,
     lastActivityAt: { type: Date, default: Date.now },

@@ -16,6 +16,7 @@ const leaves = require('../controllers/leave.controller');
 const tickets = require('../controllers/ticket.controller');
 const dashboard = require('../controllers/dashboard.controller');
 const notifications = require('../controllers/notification.controller');
+const library = require('../controllers/library.controller');
 
 const router = Router();
 
@@ -75,6 +76,8 @@ router.get('/tickets/follow-ups', requireAuth, tickets.followUpsDue);
 router.get('/tickets/:id', requireAuth, tickets.getOne);
 router.patch('/tickets/:id', admin, validate(s.ticketUpdate), tickets.update);
 router.post('/tickets/:id/status', requireAuth, validate(s.ticketStatus), tickets.changeStatus);
+router.post('/tickets/:id/approve', admin, validate(s.ticketApprove), tickets.approve);
+router.post('/tickets/:id/reject', admin, validate(s.ticketReject), tickets.reject);
 router.post('/tickets/:id/comments', requireAuth, validate(s.ticketComment), tickets.addComment);
 router.put('/tickets/:id/follow-up', requireAuth, validate(s.followUp), tickets.setFollowUp);
 router.delete('/tickets/:id/follow-up', requireAuth, tickets.clearFollowUp);
@@ -85,6 +88,20 @@ router.get('/notifications/unread-count', requireAuth, notifications.unreadCount
 router.post('/notifications/read-all', requireAuth, notifications.markAllRead);
 router.post('/notifications/test', requireAuth, notifications.sendTest);
 router.post('/notifications/:id/read', requireAuth, notifications.markRead);
+
+router.get('/people', requireAuth, employees.directory);
+
+// ---- Departments ----
+router.get('/departments', requireAuth, library.listDepartments);
+router.post('/departments', admin, validate(s.department), library.createDepartment);
+router.patch('/departments/:id', admin, validate(s.department), library.renameDepartment);
+router.delete('/departments/:id', admin, library.deleteDepartment);
+
+// ---- Library: quick links, images, PDFs ----
+router.get('/resources', requireAuth, validate(s.resourceList, 'query'), library.listResources);
+router.post('/resources', admin, validate(s.resourceCreate), library.createResource);
+router.patch('/resources/:id', admin, validate(s.resourceUpdate), library.updateResource);
+router.delete('/resources/:id', admin, library.deleteResource);
 
 // ---- Admin dashboard ----
 router.get('/dashboard', admin, dashboard.adminDashboard);
@@ -97,6 +114,8 @@ router.get('/employees/requests/faces', admin, face.pendingFaces);
 router.get('/attendance/today', admin, validate(s.todayQuery, 'query'), attendance.todayBoard);
 router.get('/employees/:id', admin, employees.getOne);
 router.get('/employees/:id/overview', admin, dashboard.employeeOverview);
+router.post('/employees/:id/gov-id', admin, validate(s.govIdSet), employees.setGovId);
+router.get('/employees/:id/gov-id', admin, employees.revealGovId);
 router.patch('/employees/:id', admin, validate(s.updateEmployee), employees.update);
 router.post('/employees/:id/block', admin, validate(s.block), employees.block);
 router.post('/employees/:id/unblock', admin, employees.unblock);

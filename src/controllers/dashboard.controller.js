@@ -20,7 +20,13 @@ async function adminDashboard(_req, res) {
   res.json({
     success: true,
     today: { date: board.date, holidayName: board.holidayName, counts: board.counts, totalEmployees: board.employees.length },
-    pending: { leaves: pendingLeaves, faces: pendingFaces, weeklyOff: pendingWeeklyOff },
+    pending: {
+      leaves: pendingLeaves,
+      faces: pendingFaces,
+      weeklyOff: pendingWeeklyOff,
+      ticketApprovals: tickets.pending_approval,
+      ticketReviews: tickets.done,
+    },
     tickets,
   });
 }

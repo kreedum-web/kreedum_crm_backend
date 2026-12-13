@@ -23,6 +23,9 @@ const changePassword = z.object({
   newPassword: password,
 });
 
+const govIdType = z.enum(['aadhaar', 'pan', 'voter_id', 'driving_licence', 'passport']);
+const govIdSet = z.object({ type: govIdType, number: z.string().trim().min(6).max(30) });
+
 const createEmployee = z.object({
   name: z.string().trim().min(2, 'Name is too short').max(80),
   phone,
@@ -33,10 +36,13 @@ const createEmployee = z.object({
   department: z.string().trim().max(80).optional(),
   joinedOn: z.coerce.date().optional(),
   weeklyOffDay: weekDay.optional(),
+  // Required for employees (checked in the controller); can never be changed later.
+  govIdType: govIdType.optional(),
+  govIdNumber: z.string().trim().min(6).max(30).optional(),
 });
 
 const updateEmployee = createEmployee
-  .omit({ password: true })
+  .omit({ password: true, govIdType: true, govIdNumber: true }) // government ID can't be edited
   .partial()
   .refine((o) => Object.keys(o).length > 0, 'Nothing to update');
 
@@ -132,7 +138,11 @@ const leaveList = z.object({ status: leaveStatus.optional(), user: objectId.opti
 const leaveDecide = z.object({ note: z.string().trim().max(300).optional() });
 
 // ---- Tickets ----
-const attachments = z.array(z.object({ url: photoUrl, name: z.string().trim().max(120).optional() })).max(10).default([]);
+const attachments = z.array(z.object({
+  url: photoUrl,
+  name: z.string().trim().max(120).optional(),
+  type: z.enum(['image', 'pdf']).default('image'),
+})).max(10).default([]);
 const customer = z.object({ name: z.string().trim().max(80).optional(), phone: z.string().trim().max(20).optional() });
 const ticketType = z.enum(['task', 'lead', 'complaint', 'order_followup', 'other']);
 const priority = z.enum(['low', 'medium', 'high', 'urgent']);
@@ -183,6 +193,28 @@ const followUp = z.object({
   note: z.string().trim().max(300).optional(),
 });
 
+// ---- Departments & library ----
+const department = z.object({ name: z.string().trim().min(2, 'Name is too short').max(60) });
+const resourceCreate = z.object({
+  kind: z.enum(['link', 'image', 'pdf']),
+  title: z.string().trim().min(2, 'Give it a title').max(100),
+  url: z.url('Enter a full link starting with https://'),
+  note: z.string().trim().max(300).optional(),
+});
+const resourceUpdate = z.object({
+  title: z.string().trim().min(2).max(100),
+  url: z.url(),
+  note: z.string().trim().max(300),
+}).partial().refine((o) => Object.keys(o).length > 0, 'Nothing to update');
+const resourceList = z.object({ kind: z.enum(['link', 'image', 'pdf']).optional() });
+
+// ---- Ticket approval ----
+const ticketApprove = z.object({
+  assignedTo: objectId.optional(),
+  note: z.string().trim().max(500).optional(),
+});
+const ticketReject = z.object({ note: z.string().trim().min(3, 'Tell them why').max(500) });
+
 const notificationList = z.object({
   unread: z.enum(['true', 'false']).transform((v) => v === 'true').optional(),
   page: z.coerce.number().int().min(1).default(1),
@@ -190,6 +222,13 @@ const notificationList = z.object({
 });
 
 module.exports = {
+  govIdSet,
+  department,
+  resourceCreate,
+  resourceUpdate,
+  resourceList,
+  ticketApprove,
+  ticketReject,
   notificationList,
   leaveApply,
   leaveMine,

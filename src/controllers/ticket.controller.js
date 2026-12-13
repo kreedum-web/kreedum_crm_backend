@@ -1,12 +1,13 @@
 // Tickets: assign work, track its status, talk about it, set follow-ups.
 //
 // Who can do what:
-//   Admin    – everything: create for anyone, edit, reassign, any status, verify, cancel.
-//   Employee – sees tickets assigned to them or created by them.
-//              Can create tickets for THEMSELVES (e.g. their own leads).
+//   Admin    – everything: create for anyone (starts Open), edit, reassign, any status,
+//              approve/reject employee tickets, review Done tickets and mark them Completed.
+//   Employee – sees tickets they created, and tickets assigned to them once approved.
+//              Can create a ticket for themselves OR someone else: it waits for admin approval.
 //              Can move their tickets: open / in_progress / waiting / done.
-//              Moving to "done" needs a note or a photo as proof.
-//              Only admin can verify, cancel or reopen.
+//              "Done" needs a note, photo or PDF as proof, and goes to admin for review.
+//              Only admin can complete (verify), cancel or reopen.
 const mongoose = require('mongoose');
 const { Ticket, ACTIVE } = require('../models/Ticket');
 const TicketActivity = require('../models/TicketActivity');
@@ -17,9 +18,13 @@ const { ApiError } = require('../utils/ApiError');
 const { assertOurPhoto } = require('../utils/cloudinary');
 const { localParts } = require('../utils/time');
 const { zonedToDate } = require('../services/attendance.service');
-const { notifyUsers } = require('../services/notify');
+const { notifyUsers, notifyAdmins } = require('../services/notify');
 
-const STATUS_LABEL = { open: 'Open', in_progress: 'In progress', waiting: 'Waiting', done: 'Done', verified: 'Verified', cancelled: 'Cancelled' };
+const STATUS_LABEL = {
+  pending_approval: 'Waiting for approval', open: 'Open', in_progress: 'In progress', waiting: 'Waiting',
+  done: 'Submitted for review', verified: 'Completed', cancelled: 'Cancelled', rejected: 'Rejected',
+};
+const NOT_APPROVED = ['pending_approval', 'rejected'];
 const short = (text, n = 80) => (text && text.length > n ? `${text.slice(0, n - 1)}…` : text);
 
 // Everyone involved in a ticket (assignee + creator), minus the person who just acted.
@@ -47,8 +52,11 @@ async function ticketFor(user, id) {
   if (!mongoose.isValidObjectId(id)) throw new ApiError(400, 'Invalid id');
   const ticket = await Ticket.findById(id);
   if (!ticket) throw new ApiError(404, 'Ticket not found');
-  if (!isAdmin(user) && String(ticket.assignedTo) !== String(user._id) && String(ticket.createdBy) !== String(user._id)) {
-    throw new ApiError(404, 'Ticket not found'); // don't reveal that it exists
+  if (!isAdmin(user)) {
+    const isCreator = String(ticket.createdBy) === String(user._id);
+    // The assignee only sees it once the admin has approved it.
+    const isAssignee = String(ticket.assignedTo) === String(user._id) && !NOT_APPROVED.includes(ticket.status);
+    if (!isCreator && !isAssignee) throw new ApiError(404, 'Ticket not found'); // don't reveal that it exists
   }
   return ticket;
 }
@@ -62,7 +70,9 @@ async function activeAssignee(id) {
 
 // Which tickets this user may see in lists.
 function scopeFilter(user) {
-  return isAdmin(user) ? {} : { $or: [{ assignedTo: user._id }, { createdBy: user._id }] };
+  return isAdmin(user)
+    ? {}
+    : { $or: [{ createdBy: user._id }, { assignedTo: user._id, status: { $nin: NOT_APPROVED } }] };
 }
 
 // End of today (office time) as a real Date.
@@ -79,23 +89,34 @@ async function create(req, res) {
   const data = req.valid;
   const me = req.user;
 
-  let assigneeId = data.assignedTo || me._id;
-  if (!isAdmin(me) && String(assigneeId) !== String(me._id)) {
-    throw new ApiError(403, 'You can only create tickets for yourself. Ask admin to assign work to others.');
-  }
-  const assignee = await activeAssignee(assigneeId);
-  assigneeId = assignee._id;
+  const assignee = await activeAssignee(data.assignedTo || me._id);
+  const assigneeId = assignee._id;
+  // Employees can suggest anyone, but the admin must approve before work starts.
+  const needsApproval = !isAdmin(me);
 
   const ticket = new Ticket({
     ...data,
+    status: needsApproval ? 'pending_approval' : 'open',
     attachments: checkAttachments(data.attachments),
     assignedTo: assigneeId,
     createdBy: me._id,
     number: await nextSeq('ticket'),
   });
+  if (!needsApproval) {
+    ticket.approvedBy = me._id;
+    ticket.approvedAt = new Date();
+  }
   await ticket.save();
   await log(ticket, me, 'created', { text: data.description, to: assignee.name });
-  if (String(assigneeId) !== String(me._id)) {
+
+  if (needsApproval) {
+    await notifyAdmins({
+      type: 'ticket_approval',
+      title: `Approve ticket T-${ticket.number}?`,
+      body: `${me.name}${String(assigneeId) === String(me._id) ? '' : ` → ${assignee.name}`}: ${short(ticket.title)}`,
+      data: { screen: 'ticket', ticketId: ticket._id },
+    }, { except: me._id });
+  } else if (String(assigneeId) !== String(me._id)) {
     await notifyUsers([assigneeId], {
       type: 'ticket_assigned',
       title: `New ${ticket.priority === 'urgent' ? 'URGENT ' : ''}ticket T-${ticket.number}`,
@@ -147,7 +168,7 @@ async function ticketSummary(filter) {
   const now = new Date();
   const end = await endOfToday();
   const weekAgo = new Date(now - 7 * 86400000);
-  const s = { open: 0, in_progress: 0, waiting: 0, done: 0, verified: 0, cancelled: 0,
+  const s = { pending_approval: 0, open: 0, in_progress: 0, waiting: 0, done: 0, verified: 0, cancelled: 0, rejected: 0,
     active: 0, overdue: 0, dueToday: 0, followUpsDue: 0, doneLast7Days: 0 };
   for (const t of tickets) {
     s[t.status] += 1;
@@ -223,15 +244,20 @@ async function changeStatus(req, res) {
   const me = req.user;
   const from = ticket.status;
 
-  if (status === from) throw new ApiError(400, `Ticket is already ${status.replace('_', ' ')}`);
+  if (status === from) throw new ApiError(400, `Ticket is already ${STATUS_LABEL[status]}`);
+  if (NOT_APPROVED.includes(from) || NOT_APPROVED.includes(status)) {
+    throw new ApiError(400, from === 'pending_approval'
+      ? 'This ticket is waiting for admin approval'
+      : 'Use Approve / Reject for tickets waiting for approval');
+  }
 
   if (!isAdmin(me)) {
-    if (!EMPLOYEE_STATUSES.includes(status)) throw new ApiError(403, 'Only admin can verify or cancel tickets');
+    if (!EMPLOYEE_STATUSES.includes(status)) throw new ApiError(403, 'Only admin can complete or cancel tickets');
     if (!ACTIVE.includes(from)) throw new ApiError(403, 'This ticket is closed. Ask admin to reopen it.');
   }
-  if (status === 'verified' && from !== 'done') throw new ApiError(400, 'Only a done ticket can be verified');
+  if (status === 'verified' && from !== 'done') throw new ApiError(400, 'Only a ticket submitted for review can be marked complete');
   if (status === 'done') {
-    if (!note && !attachments.length) throw new ApiError(400, 'Add a note or photo showing the work is done');
+    if (!note && !attachments.length) throw new ApiError(400, 'Add a note, photo or PDF showing the work is done');
     if (ticket.type === 'lead' && !outcome) throw new ApiError(400, 'For a lead, choose the outcome: won or lost');
   }
 
@@ -244,13 +270,76 @@ async function changeStatus(req, res) {
   await ticket.save();
 
   await log(ticket, me, 'status', { from, to: status, text: note, attachments });
-  await notifyUsers(othersOn(ticket, me), {
+  const msg = {
     type: 'ticket_status',
-    title: `T-${ticket.number} is now ${STATUS_LABEL[status]}`,
+    title: status === 'done' ? `Review T-${ticket.number}: work submitted` : `T-${ticket.number} is now ${STATUS_LABEL[status]}`,
     body: `${me.name}${note ? `: ${short(note)}` : ` changed "${short(ticket.title, 50)}"`}`,
     data: { screen: 'ticket', ticketId: ticket._id },
-  });
+  };
+  await notifyUsers(othersOn(ticket, me), msg);
+  // Work submitted: every admin should see it to review, even on tickets they didn't create.
+  if (status === 'done') {
+    const others = new Set(othersOn(ticket, me));
+    const admins = await User.find({ role: 'admin', status: 'active' });
+    await notifyUsers(admins.map((a) => String(a._id)).filter((id) => id !== String(me._id) && !others.has(id)), msg);
+  }
   res.json({ success: true, ticket: ticket.toPublic() });
+}
+
+// POST /api/tickets/:id/approve   { assignedTo?, note? }   (admin)
+async function approve(req, res) {
+  const ticket = await ticketFor(req.user, req.params.id);
+  if (ticket.status !== 'pending_approval') throw new ApiError(400, 'This ticket is not waiting for approval');
+  const me = req.user;
+  const { assignedTo, note } = req.valid;
+
+  if (assignedTo && String(assignedTo) !== String(ticket.assignedTo)) {
+    const [oldU, newU] = await Promise.all([User.findById(ticket.assignedTo), activeAssignee(assignedTo)]);
+    ticket.assignedTo = newU._id;
+    await log(ticket, me, 'assigned', { from: oldU?.name, to: newU.name });
+  }
+  ticket.status = 'open';
+  ticket.approvedBy = me._id;
+  ticket.approvedAt = new Date();
+  ticket.lastActivityAt = new Date();
+  await ticket.save();
+  await log(ticket, me, 'approved', { text: note });
+
+  const assignee = await User.findById(ticket.assignedTo);
+  if (String(ticket.createdBy) !== String(ticket.assignedTo)) {
+    await notifyUsers([ticket.createdBy], {
+      type: 'ticket_status',
+      title: `T-${ticket.number} approved`,
+      body: `Assigned to ${assignee?.name || 'someone'}${note ? `: ${short(note)}` : ''}`,
+      data: { screen: 'ticket', ticketId: ticket._id },
+    });
+  }
+  if (String(ticket.assignedTo) !== String(me._id)) {
+    await notifyUsers([ticket.assignedTo], {
+      type: 'ticket_assigned',
+      title: `New ${ticket.priority === 'urgent' ? 'URGENT ' : ''}ticket T-${ticket.number}`,
+      body: short(ticket.title),
+      data: { screen: 'ticket', ticketId: ticket._id },
+    });
+  }
+  res.json({ success: true, message: 'Ticket approved', ticket: ticket.toPublic() });
+}
+
+// POST /api/tickets/:id/reject   { note }   (admin)
+async function reject(req, res) {
+  const ticket = await ticketFor(req.user, req.params.id);
+  if (ticket.status !== 'pending_approval') throw new ApiError(400, 'This ticket is not waiting for approval');
+  ticket.status = 'rejected';
+  ticket.lastActivityAt = new Date();
+  await ticket.save();
+  await log(ticket, req.user, 'rejected', { text: req.valid.note });
+  await notifyUsers([ticket.createdBy], {
+    type: 'ticket_status',
+    title: `T-${ticket.number} was not approved`,
+    body: short(req.valid.note, 120),
+    data: { screen: 'ticket', ticketId: ticket._id },
+  });
+  res.json({ success: true, message: 'Ticket rejected', ticket: ticket.toPublic() });
 }
 
 // POST /api/tickets/:id/comments   { text, attachments? }
@@ -294,4 +383,4 @@ async function clearFollowUp(req, res) {
   res.json({ success: true, ticket: ticket.toPublic() });
 }
 
-module.exports = { create, list, summary, ticketSummary, followUpsDue, getOne, update, changeStatus, addComment, setFollowUp, clearFollowUp };
+module.exports = { approve, reject, create, list, summary, ticketSummary, followUpsDue, getOne, update, changeStatus, addComment, setFollowUp, clearFollowUp };

@@ -6,12 +6,12 @@ const activitySchema = new mongoose.Schema(
   {
     ticket: { type: mongoose.Schema.Types.ObjectId, ref: 'Ticket', required: true },
     by: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
-    // created | comment | status | assigned | priority | due | follow_up | edited
+    // created | comment | status | assigned | priority | due | follow_up | edited | approved | rejected
     kind: { type: String, required: true },
     text: { type: String, trim: true }, // the comment, or a note with a change
     from: { type: String }, // old value (for changes)
     to: { type: String }, // new value
-    attachments: [{ url: String, name: String, _id: false }],
+    attachments: [{ url: String, name: String, type: { type: String, default: 'image' }, _id: false }],
   },
   { timestamps: { createdAt: true, updatedAt: false } }
 );
