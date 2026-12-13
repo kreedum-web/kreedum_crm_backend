@@ -23,8 +23,9 @@ const changePassword = z.object({
   newPassword: password,
 });
 
-const govIdType = z.enum(['aadhaar', 'pan', 'voter_id', 'driving_licence', 'passport']);
-const govIdSet = z.object({ type: govIdType, number: z.string().trim().min(6).max(30) });
+const govIdType = z.enum(['aadhaar', 'pan', 'voter_id', 'driving_licence', 'passport', 'other']);
+// A photo of the person's government ID card (uploaded protected).
+const govIdPhoto = z.object({ url: z.url(), idType: govIdType });
 
 const createEmployee = z.object({
   name: z.string().trim().min(2, 'Name is too short').max(80),
@@ -36,13 +37,10 @@ const createEmployee = z.object({
   department: z.string().trim().max(80).optional(),
   joinedOn: z.coerce.date().optional(),
   weeklyOffDay: weekDay.optional(),
-  // Required for employees (checked in the controller); can never be changed later.
-  govIdType: govIdType.optional(),
-  govIdNumber: z.string().trim().min(6).max(30).optional(),
 });
 
 const updateEmployee = createEmployee
-  .omit({ password: true, govIdType: true, govIdNumber: true }) // government ID can't be edited
+  .omit({ password: true })
   .partial()
   .refine((o) => Object.keys(o).length > 0, 'Nothing to update');
 
@@ -89,6 +87,7 @@ const faceRegister = z.object({
   embeddings: z.array(embedding).min(1).max(5)
     .refine((list) => list.every((e) => e.length === list[0].length), 'All face samples must be the same size'),
   photoUrl,
+  govIdPhoto: govIdPhoto.optional(), // sent with the selfies; admin decides if it's missing
 });
 
 const punch = z.object({
@@ -222,7 +221,7 @@ const notificationList = z.object({
 });
 
 module.exports = {
-  govIdSet,
+  govIdPhoto,
   department,
   resourceCreate,
   resourceUpdate,

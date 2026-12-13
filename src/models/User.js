@@ -31,8 +31,19 @@ const userSchema = new mongoose.Schema(
       requestedAt: { type: Date },
     },
 
-    // Government ID. Set once when the employee is added and NEVER changed after that
-    // (there is no API to edit it). The number is encrypted; `hash` stops duplicates.
+    // Government ID PHOTO (Aadhaar / PAN / … card) for paperwork. Uploaded once,
+    // stored protected in Cloudinary (no public link), kept permanently and NEVER
+    // changed or deleted: there is no API to replace or remove it.
+    govIdPhoto: {
+      idType: { type: String }, // aadhaar | pan | voter_id | driving_licence | passport | other
+      publicId: { type: String },
+      format: { type: String },
+      uploadedAt: { type: Date },
+      uploadedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    },
+
+    // (Older version) government ID NUMBER, encrypted. No longer collected, kept for
+    // anyone who was added with one.
     govId: {
       type: { type: String },
       last4: { type: String },
@@ -90,7 +101,11 @@ userSchema.methods.toPublic = function toPublic() {
     status: this.status,
     blockedReason: this.blockedReason,
     weeklyOff: this.weeklyOff,
-    govId: govIdUtil.masked(this.govId), // e.g. { label: 'Aadhaar', masked: 'XXXX XXXX 1234' } or null
+    govId: govIdUtil.masked(this.govId), // older number-based ID, or null
+    // Only whether the ID photo exists. Admins get a viewing link from /employees/:id/gov-id.
+    govIdPhoto: this.govIdPhoto?.publicId
+      ? { idType: this.govIdPhoto.idType, label: govIdUtil.label(this.govIdPhoto.idType), uploadedAt: this.govIdPhoto.uploadedAt }
+      : null,
     // The picture to show for this person anywhere in the app.
     photoUrl: this.photoUrl || this.face?.photoUrl,
     face: {

@@ -39,6 +39,7 @@ router.delete('/me/photo', requireAuth, me.clearPhoto);
 router.post('/me/weekly-off', requireAuth, validate(s.weeklyOffRequest), me.requestWeeklyOff);
 router.delete('/me/weekly-off/request', requireAuth, me.cancelWeeklyOffRequest);
 router.post('/me/face', requireAuth, validate(s.faceRegister), face.registerMyFace);
+router.post('/me/gov-id-photo', requireAuth, validate(s.govIdPhoto), employees.setMyGovIdPhoto);
 
 // ---- Photo upload (signature for direct upload to Cloudinary) ----
 router.get('/uploads/signature', requireAuth, face.uploadSignature);
@@ -114,8 +115,8 @@ router.get('/employees/requests/faces', admin, face.pendingFaces);
 router.get('/attendance/today', admin, validate(s.todayQuery, 'query'), attendance.todayBoard);
 router.get('/employees/:id', admin, employees.getOne);
 router.get('/employees/:id/overview', admin, dashboard.employeeOverview);
-router.post('/employees/:id/gov-id', admin, validate(s.govIdSet), employees.setGovId);
-router.get('/employees/:id/gov-id', admin, employees.revealGovId);
+router.post('/employees/:id/gov-id-photo', admin, validate(s.govIdPhoto), employees.setGovIdPhoto);
+router.get('/employees/:id/gov-id', admin, employees.govIdInfo);
 router.patch('/employees/:id', admin, validate(s.updateEmployee), employees.update);
 router.post('/employees/:id/block', admin, validate(s.block), employees.block);
 router.post('/employees/:id/unblock', admin, employees.unblock);

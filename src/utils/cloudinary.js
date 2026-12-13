@@ -12,11 +12,14 @@ const isConfigured = () => Boolean(cfg.cloudName && cfg.apiKey && cfg.apiSecret)
 // `maxSize`: Cloudinary resizes the photo on arrival (longest side, in pixels)
 // and compresses it, which saves a lot of storage on the free plan.
 // The app must send `transformation` exactly as given, because it is part of the signature.
-function signUpload(folder, { maxSize } = {}) {
+// `authenticated`: the file is stored PROTECTED. Its normal link doesn't work; it
+// can only be opened through a signed, short-lived link the server creates.
+function signUpload(folder, { maxSize, authenticated } = {}) {
   if (!isConfigured()) throw new ApiError(503, 'Photo upload is not configured on the server');
   const timestamp = Math.floor(Date.now() / 1000);
   const params = { folder: `${cfg.folder}/${folder}`, timestamp };
   if (maxSize) params.transformation = `c_limit,w_${maxSize},h_${maxSize}/q_auto:eco`;
+  if (authenticated) params.type = 'authenticated';
   const signature = cloudinary.utils.api_sign_request(params, cfg.apiSecret);
   return {
     uploadUrl: `https://api.cloudinary.com/v1_1/${cfg.cloudName}/image/upload`,
@@ -24,6 +27,7 @@ function signUpload(folder, { maxSize } = {}) {
     apiKey: cfg.apiKey,
     folder: params.folder,
     transformation: params.transformation,
+    type: params.type, // the app must send this exactly as given (it's part of the signature)
     timestamp,
     signature,
   };
@@ -58,4 +62,36 @@ function assertOurPhoto(url) {
   }
 }
 
-module.exports = { signUpload, assertOurPhoto, isConfigured, publicIdFromUrl, deletePhotos };
+// ---- Protected government ID photos --------------------------------------
+
+// 'https://res.cloudinary.com/x/image/authenticated/s--abc--/v123/crm/govid/u1/id.jpg'
+//   -> { publicId: 'crm/govid/u1/id', format: 'jpg' }
+function parseProtectedUrl(url) {
+  const m = /\/image\/authenticated\/(?:s--[^/]+--\/)?(?:[^/]+\/)*?v\d+\/(.+)\.([a-z0-9]+)(?:\?.*)?$/i.exec(url || '');
+  return m ? { publicId: m[1], format: m[2].toLowerCase() } : null;
+}
+
+// Checks a government ID photo link: our account, protected, in that person's folder.
+function checkGovIdPhoto(url, userId) {
+  const parsed = parseProtectedUrl(url);
+  if (!parsed) throw new ApiError(400, 'ID photo must be uploaded through the app');
+  if (isConfigured()) {
+    if (!url.startsWith(`https://res.cloudinary.com/${cfg.cloudName}/image/authenticated/`)) {
+      throw new ApiError(400, 'ID photo must be uploaded through the app');
+    }
+    if (!parsed.publicId.startsWith(`${cfg.folder}/govid/${userId}/`)) throw new ApiError(400, 'ID photo belongs to someone else');
+  }
+  return parsed;
+}
+
+// A link to view a protected photo that stops working after [minutes].
+function protectedViewUrl(publicId, format, minutes = 15) {
+  if (!isConfigured()) throw new ApiError(503, 'Photo storage is not configured on the server');
+  cloudinary.config({ cloud_name: cfg.cloudName, api_key: cfg.apiKey, api_secret: cfg.apiSecret });
+  return cloudinary.utils.private_download_url(publicId, format, {
+    type: 'authenticated',
+    expires_at: Math.floor(Date.now() / 1000) + minutes * 60,
+  });
+}
+
+module.exports = { parseProtectedUrl, checkGovIdPhoto, protectedViewUrl, signUpload, assertOurPhoto, isConfigured, publicIdFromUrl, deletePhotos };

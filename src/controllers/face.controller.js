@@ -16,9 +16,15 @@ const { notify, notifyAdmins } = require('../services/notify');
 
 // GET /api/uploads/signature?purpose=face|attendance|ticket|profile
 async function uploadSignature(req, res) {
-  const PURPOSES = ['face', 'attendance', 'ticket', 'profile', 'document', 'library', 'library_doc'];
+  const PURPOSES = ['face', 'attendance', 'ticket', 'profile', 'document', 'library', 'library_doc', 'govid'];
   const purpose = PURPOSES.includes(req.query.purpose) ? req.query.purpose : 'attendance';
   if (purpose.startsWith('library') && req.user.role !== 'admin') throw new ApiError(403, 'Only admin can add to the library');
+  // Government ID photos go in the person's own folder; admin may upload for an employee (?for=<id>).
+  let govIdOwner = req.user._id;
+  if (purpose === 'govid' && req.query.for && req.user.role === 'admin') {
+    if (!mongoose.isValidObjectId(req.query.for)) throw new ApiError(400, 'Invalid id');
+    govIdOwner = req.query.for;
+  }
   const month = localParts(new Date(), 'Asia/Kolkata').date.slice(0, 7);
   const folders = {
     face: `faces/${req.user._id}`,
@@ -28,22 +34,33 @@ async function uploadSignature(req, res) {
     document: `tickets/${month}`, // PDFs attached to tickets
     library: 'library',
     library_doc: 'library',
+    govid: `govid/${govIdOwner}`,
   };
   // Cloudinary shrinks the photo as it arrives, so we store ~50-100 KB instead of
   // ~300 KB. Selfies don't need to be bigger than 600 px; ticket photos keep more detail.
   // PDFs (document, library_doc) are stored as they are: no resizing.
-  const sizes = { face: 600, attendance: 600, profile: 400, ticket: 1280, library: 1600 };
-  res.json({ success: true, upload: signUpload(folders[purpose], { maxSize: sizes[purpose] }) });
+  const sizes = { face: 600, attendance: 600, profile: 400, ticket: 1280, library: 1600, govid: 1600 };
+  res.json({
+    success: true,
+    // ID photos are stored protected: no public link, admin views them through short-lived links.
+    upload: signUpload(folders[purpose], { maxSize: sizes[purpose], authenticated: purpose === 'govid' }),
+  });
 }
 
-// POST /api/me/face   { embeddings: [[...], [...], [...]], photoUrl }
+// POST /api/me/face   { embeddings: [[...], [...], [...]], photoUrl, govIdPhoto?: { url, idType } }
+// The government ID photo is optional here: the admin sees whether it's there and decides.
+// If one is already saved, it is kept (it can never be replaced).
 async function registerMyFace(req, res) {
-  const { embeddings, photoUrl } = req.valid;
+  const { embeddings, photoUrl, govIdPhoto } = req.valid;
   assertOurPhoto(photoUrl);
 
   const user = await User.findById(req.user._id);
   if (user.face?.status === 'approved') {
     throw new ApiError(400, 'Your face is already registered. Ask admin to reset it if you need to register again.');
+  }
+  if (govIdPhoto && !user.govIdPhoto?.publicId) {
+    const { attachGovIdPhoto } = require('./employee.controller');
+    attachGovIdPhoto(user, govIdPhoto, user._id);
   }
 
   user.face = {
@@ -56,7 +73,7 @@ async function registerMyFace(req, res) {
   await notifyAdmins({
     type: 'face_pending',
     title: 'Face registration to approve',
-    body: `${user.name} registered their face. Check the photo and approve it.`,
+    body: `${user.name} registered their face${user.govIdPhoto?.publicId ? ' and ID photo' : ' (no ID photo)'}. Check and approve.`,
     data: { screen: 'employee', employeeId: user._id },
   });
   res.json({ success: true, message: 'Face registered. Waiting for admin approval.', user: user.toPublic() });

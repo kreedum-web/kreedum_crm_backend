@@ -76,4 +76,6 @@ function masked(govId) {
   return { type: govId.type, label, masked: m, setAt: govId.setAt };
 }
 
-module.exports = { TYPES, prepare, reveal, masked, normalize, verhoeffValid };
+const label = (type) => TYPES[type]?.label || (type === 'other' ? 'Other ID' : 'Government ID');
+
+module.exports = { label, TYPES, prepare, reveal, masked, normalize, verhoeffValid };

@@ -2,9 +2,10 @@
 const mongoose = require('mongoose');
 const User = require('../models/User');
 const { ApiError } = require('../utils/ApiError');
-const { notify } = require('../services/notify');
+const { notify, notifyAdmins } = require('../services/notify');
 const { WEEK_DAYS } = require('../utils/time');
 const govIdUtil = require('../utils/govId');
+const { checkGovIdPhoto, protectedViewUrl } = require('../utils/cloudinary');
 const { Department, ensureDefaults } = require('../models/Department');
 
 // Department must be one from the admin's list (stored by its proper name).
@@ -16,16 +17,11 @@ async function checkDepartment(name) {
   return dep.name;
 }
 
-// Saves a government ID; turns "already used" into a clear message.
-async function saveWithGovId(user) {
-  try {
-    await user.save();
-  } catch (err) {
-    if (err.code === 11000 && JSON.stringify(err.keyValue || err.keyPattern || {}).includes('govId')) {
-      throw new ApiError(409, 'This government ID is already registered to another person');
-    }
-    throw err;
-  }
+// Stores a government ID photo on a user, ONCE. Never replaced afterwards.
+function attachGovIdPhoto(user, { url, idType }, uploadedBy) {
+  if (user.govIdPhoto?.publicId) throw new ApiError(409, 'A government ID photo is already saved and cannot be changed');
+  const { publicId, format } = checkGovIdPhoto(url, user._id);
+  user.govIdPhoto = { idType, publicId, format, uploadedAt: new Date(), uploadedBy };
 }
 
 async function findUserOr404(id) {
@@ -61,17 +57,12 @@ async function list(req, res) {
 
 // POST /api/employees
 async function create(req, res) {
-  const { password, weeklyOffDay, govIdType, govIdNumber, ...data } = req.valid;
-  const role = data.role || 'employee';
-  if (role === 'employee' && (!govIdType || !govIdNumber)) {
-    throw new ApiError(400, "Enter the employee's government ID (Aadhaar, PAN, …)");
-  }
+  const { password, weeklyOffDay, ...data } = req.valid;
   data.department = await checkDepartment(data.department);
   const user = new User(data);
   if (weeklyOffDay !== undefined) user.weeklyOff = { day: weeklyOffDay };
-  if (govIdType && govIdNumber) user.govId = govIdUtil.prepare(govIdType, govIdNumber, req.user._id);
   await user.setPassword(password);
-  await saveWithGovId(user); // a duplicate phone is caught by the error middleware (409)
+  await user.save(); // a duplicate phone is caught by the error middleware (409)
   res.status(201).json({ success: true, employee: user.toPublic() });
 }
 
@@ -98,23 +89,45 @@ async function update(req, res) {
   res.json({ success: true, employee: user.toPublic() });
 }
 
-// POST /api/employees/:id/gov-id   { type, number }
-// Only for people who don't have one yet (e.g. added before this feature). Once set, it can never change.
-async function setGovId(req, res) {
+// POST /api/employees/:id/gov-id-photo   { url, idType }   (admin)
+// For when the employee didn't add it during face registration. Once saved, it can never change.
+async function setGovIdPhoto(req, res) {
   const user = await findUserOr404(req.params.id);
-  if (user.govId?.type) throw new ApiError(409, 'Government ID is already set and cannot be changed');
-  user.govId = govIdUtil.prepare(req.valid.type, req.valid.number, req.user._id);
-  await saveWithGovId(user);
-  res.json({ success: true, message: 'Government ID saved', employee: user.toPublic() });
+  attachGovIdPhoto(user, req.valid, req.user._id);
+  await user.save();
+  res.json({ success: true, message: 'Government ID photo saved', employee: user.toPublic() });
 }
 
-// GET /api/employees/:id/gov-id   (admin: see the full number)
-async function revealGovId(req, res) {
+// POST /api/me/gov-id-photo   { url, idType }
+// For someone who skipped it at face registration. Once saved, it can never change.
+async function setMyGovIdPhoto(req, res) {
+  const user = await User.findById(req.user._id);
+  attachGovIdPhoto(user, req.valid, req.user._id);
+  await user.save();
+  await notifyAdmins({
+    type: 'gov_id_added',
+    title: 'Government ID photo added',
+    body: `${user.name} added their ${govIdUtil.label(user.govIdPhoto.idType)} photo.`,
+    data: { employeeId: String(user._id) },
+  });
+  res.json({ success: true, message: 'ID photo saved', user: user.toPublic() });
+}
+
+// GET /api/employees/:id/gov-id   (admin)
+// Returns a link to view the ID photo that stops working after 15 minutes,
+// plus the older ID number if this person has one.
+async function govIdInfo(req, res) {
   if (!mongoose.isValidObjectId(req.params.id)) throw new ApiError(400, 'Invalid id');
   const user = await User.findById(req.params.id).select('+govId.enc');
   if (!user) throw new ApiError(404, 'Employee not found');
-  if (!user.govId?.type) throw new ApiError(404, 'No government ID saved');
-  res.json({ success: true, govId: { ...govIdUtil.masked(user.govId), number: govIdUtil.reveal(user.govId) } });
+  const p = user.govIdPhoto;
+  res.json({
+    success: true,
+    photo: p?.publicId
+      ? { idType: p.idType, label: govIdUtil.label(p.idType), uploadedAt: p.uploadedAt, viewUrl: protectedViewUrl(p.publicId, p.format), expiresInMinutes: 15 }
+      : null,
+    number: user.govId?.type ? { ...govIdUtil.masked(user.govId), number: user.govId.enc ? govIdUtil.reveal(user.govId) : null } : null,
+  });
 }
 
 // POST /api/employees/:id/block   { reason? }
@@ -196,4 +209,4 @@ async function directory(_req, res) {
   });
 }
 
-module.exports = { directory, setGovId, revealGovId, list, create, getOne, update, block, unblock, resetPassword, resetDevice, decideWeeklyOff, pendingWeeklyOff };
+module.exports = { attachGovIdPhoto, directory, setGovIdPhoto, setMyGovIdPhoto, govIdInfo, list, create, getOne, update, block, unblock, resetPassword, resetDevice, decideWeeklyOff, pendingWeeklyOff };
