@@ -49,7 +49,9 @@ const DEAD_TOKEN = new Set([
 
 // Sends one push. Returns { ok: true } or { ok: false, deadToken: boolean }.
 // Never throws: a failed push must never break the actual action (e.g. assigning a ticket).
-async function defaultSender(token, { title, body, data }) {
+// [alarm]: rings with the app's alarm sound (channel "task_alarm", made by the app).
+// [tag]: a new push with the same tag replaces the old one instead of piling up.
+async function defaultSender(token, { title, body, data, alarm, tag }) {
   const client = getClient();
   if (!client) return { ok: false, deadToken: false, skipped: true };
   try {
@@ -59,7 +61,10 @@ async function defaultSender(token, { title, body, data }) {
       data, // values must all be strings
       android: {
         priority: 'high',
-        notification: { channelId: 'crm_default', sound: 'default' },
+        ttl: alarm ? 5 * 60 * 1000 : undefined, // an old alarm is pointless: drop it if undelivered for 5 min
+        notification: alarm
+          ? { channelId: 'task_alarm', sound: 'task_alarm', tag, priority: 'max', visibility: 'public', defaultVibrateTimings: true }
+          : { channelId: 'crm_default', sound: 'default', tag },
       },
     });
     return { ok: true };

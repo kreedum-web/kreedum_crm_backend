@@ -3,6 +3,9 @@
 //   2. Check-out reminder – at 20:30 (setting), to everyone who checked in but not out.
 //   3. Follow-up due      – when a ticket's follow-up time arrives, remind the assignee (once).
 //   4. Ticket overdue     – when a due date passes, tell the assignee and admins (once).
+//   5. Accept alarm       – a task not yet accepted rings the assignee's phone every few
+//                           minutes (only between acceptAlarmFrom and acceptAlarmUntil);
+//                           after acceptEscalateAfterMinutes, admins are told once.
 //
 // Reminders 1 and 2 only fire within 60 minutes after their time. If the server was off
 // at 12:00 and starts at 6 pm, it does NOT send a pointless "check in" reminder.
@@ -91,6 +94,55 @@ async function overdueAlerts(now) {
   return overdue.length;
 }
 
+async function acceptAlarms(now, settings) {
+  const waiting = await Ticket.find({ status: { $in: ACTIVE }, 'accept.required': true, 'accept.acceptedAt': null })
+    .populate('assignedTo', 'name');
+  if (!waiting.length) return { rang: 0, escalated: 0 };
+
+  const { minutes } = localParts(now, settings.timezone);
+  const ringHours = minutes >= toMinutes(settings.acceptAlarmFrom) && minutes < toMinutes(settings.acceptAlarmUntil);
+  const every = (settings.acceptAlarmEveryMinutes || 2) * 60000 - 5000; // 5 s slack for the 1-minute loop
+  let rang = 0;
+  let escalated = 0;
+
+  for (const t of waiting) {
+    // Ring again.
+    if (settings.acceptAlarmEnabled && ringHours && (!t.accept.lastAlarmAt || now - t.accept.lastAlarmAt >= every)) {
+      t.accept.lastAlarmAt = now;
+      t.accept.alarms = (t.accept.alarms || 0) + 1;
+      await t.save(); // mark first, so a slow push never double-rings
+      const waitedMin = Math.round((now - (t.accept.requestedAt || now)) / 60000);
+      await notifyUsers([t.assignedTo._id], {
+        type: 'ticket_accept',
+        title: `Accept task T-${t.number}`,
+        body: `${t.title} · waiting ${waitedMin} min. Open and tap Accept to stop this alarm.`,
+        data: { screen: 'ticket', ticketId: t._id },
+        alarm: true,
+        tag: `accept-${t._id}`,
+        inbox: false, // the first notification is already in their list
+      });
+      rang += 1;
+    }
+    // Tell admins once if it's still not accepted (counted in working minutes is overkill: plain minutes).
+    const limit = (settings.acceptEscalateAfterMinutes || 30) * 60000;
+    if (!t.accept.escalatedAt && t.accept.requestedAt && now - t.accept.requestedAt >= limit && ringHours) {
+      t.accept.escalatedAt = now;
+      await t.save();
+      const admins = await User.find({ role: 'admin', status: 'active' }).select('_id');
+      const ids = [...new Set([...admins.map((a) => String(a._id)), String(t.accept.requestedBy || '')])]
+        .filter((id) => id && id !== String(t.assignedTo._id));
+      await notifyUsers(ids, {
+        type: 'ticket_not_accepted',
+        title: `T-${t.number} not accepted yet`,
+        body: `${t.assignedTo.name} hasn't accepted "${t.title}" for ${Math.round((now - t.accept.requestedAt) / 60000)} min.`,
+        data: { screen: 'ticket', ticketId: t._id },
+      });
+      escalated += 1;
+    }
+  }
+  return { rang, escalated };
+}
+
 // Once a day: delete check-in/out selfies older than the retention period from
 // Cloudinary, and remove the links from the records. Times and status are kept.
 async function selfieCleanup(now, settings) {
@@ -123,13 +175,20 @@ async function selfieCleanup(now, settings) {
 // One pass of all checks. Exported so it can be tested with a fake "now".
 async function runReminders(now = new Date()) {
   const settings = await Settings.get();
-  const result = { checkIn: 0, checkOut: 0, followUps: 0, overdue: 0, selfiesDeleted: 0 };
+  const result = { checkIn: 0, checkOut: 0, followUps: 0, overdue: 0, selfiesDeleted: 0, acceptAlarms: 0, acceptEscalated: 0 };
   if (settings.remindersEnabled) {
     result.checkIn = await checkInReminder(now, settings);
     result.checkOut = await checkOutReminder(now, settings);
   }
   result.followUps = await followUpReminders(now);
   result.overdue = await overdueAlerts(now);
+  try {
+    const a = await acceptAlarms(now, settings);
+    result.acceptAlarms = a.rang;
+    result.acceptEscalated = a.escalated;
+  } catch (err) {
+    console.error('Accept alarms failed:', err.message);
+  }
   try {
     result.selfiesDeleted = await selfieCleanup(now, settings);
   } catch (err) {

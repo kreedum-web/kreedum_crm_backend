@@ -14,7 +14,9 @@ function stringify(data = {}) {
   return Object.fromEntries(Object.entries(data).filter(([, v]) => v != null).map(([k, v]) => [k, String(v)]));
 }
 
-async function notifyUsers(userIds, { type, title, body, data = {} }) {
+// Options: alarm (ring with the alarm sound), tag (replace earlier push with same tag),
+// inbox: false (push only, don't add to the in-app list, for repeating alarms).
+async function notifyUsers(userIds, { type, title, body, data = {}, alarm = false, tag, inbox = true }) {
   try {
     const ids = [...new Set(userIds.filter(Boolean).map(String))];
     if (!ids.length) return [];
@@ -23,12 +25,15 @@ async function notifyUsers(userIds, { type, title, body, data = {} }) {
     const payload = stringify({ ...data, type });
 
     return await Promise.all(users.map(async (user) => {
-      const n = await Notification.create({ user: user._id, type, title, body, data: payload });
+      const n = inbox ? await Notification.create({ user: user._id, type, title, body, data: payload }) : null;
       if (user.fcmToken) {
         // Each person separately: one failing phone must not stop the others.
         try {
-          const result = await push.send(user.fcmToken, { title, body, data: { ...payload, notificationId: String(n._id) } });
-          if (result.ok) {
+          const result = await push.send(user.fcmToken, {
+            title, body, alarm, tag,
+            data: { ...payload, ...(n ? { notificationId: String(n._id) } : {}) },
+          });
+          if (result.ok && n) {
             n.pushed = true;
             await n.save();
           } else if (result.deadToken) {

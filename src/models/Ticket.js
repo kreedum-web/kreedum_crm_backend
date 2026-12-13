@@ -46,12 +46,42 @@ const ticketSchema = new mongoose.Schema(
     // So each reminder is sent only once (cleared when the date is changed).
     followUpNotifiedAt: Date,
     overdueNotifiedAt: Date,
+
+    // Accept: when work is given to someone else, they must tap "Accept".
+    // Until then their phone rings every few minutes (see services/scheduler.js).
+    accept: {
+      required: { type: Boolean, default: false },
+      requestedAt: Date, // when it was assigned (escalation timer starts here)
+      requestedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+      acceptedAt: Date,
+      lastAlarmAt: Date,
+      alarms: { type: Number, default: 0 },
+      escalatedAt: Date,
+    },
   },
   { timestamps: true }
 );
 
 ticketSchema.index({ assignedTo: 1, status: 1 });
 ticketSchema.index({ status: 1, dueAt: 1 });
+ticketSchema.index({ 'accept.required': 1, 'accept.acceptedAt': 1 });
+
+// Still waiting for the assignee to tap Accept?
+ticketSchema.virtual('awaitingAccept').get(function awaitingAccept() {
+  return Boolean(this.accept?.required && !this.accept?.acceptedAt && ACTIVE.includes(this.status));
+});
+
+// Called whenever the ticket is (re)assigned. [by] = who gave the work.
+// Accept is needed only when it goes to someone else (not to yourself, not
+// to the person who created it for themselves).
+ticketSchema.methods.requestAccept = function requestAccept(by) {
+  const assignee = String(this.assignedTo?._id || this.assignedTo);
+  const self = assignee === String(by?._id || by) || assignee === String(this.createdBy?._id || this.createdBy);
+  const now = new Date();
+  this.accept = self
+    ? { required: false }
+    : { required: true, requestedAt: now, requestedBy: by?._id || by, lastAlarmAt: now, alarms: 0 };
+};
 
 ticketSchema.virtual('isOverdue').get(function isOverdue() {
   return Boolean(this.dueAt && ACTIVE.includes(this.status) && this.dueAt < new Date());
@@ -76,6 +106,8 @@ ticketSchema.methods.toPublic = function toPublic() {
     followUpNote: this.followUpNote,
     customer: this.customer?.name || this.customer?.phone ? this.customer : undefined,
     outcome: this.outcome,
+    awaitingAccept: this.awaitingAccept,
+    acceptedAt: this.accept?.acceptedAt,
     attachments: this.attachments,
     doneAt: this.doneAt,
     verifiedAt: this.verifiedAt,

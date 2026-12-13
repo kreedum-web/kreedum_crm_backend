@@ -105,6 +105,7 @@ async function create(req, res) {
   if (!needsApproval) {
     ticket.approvedBy = me._id;
     ticket.approvedAt = new Date();
+    ticket.requestAccept(me);
   }
   await ticket.save();
   await log(ticket, me, 'created', { text: data.description, to: assignee.name });
@@ -117,12 +118,7 @@ async function create(req, res) {
       data: { screen: 'ticket', ticketId: ticket._id },
     }, { except: me._id });
   } else if (String(assigneeId) !== String(me._id)) {
-    await notifyUsers([assigneeId], {
-      type: 'ticket_assigned',
-      title: `New ${ticket.priority === 'urgent' ? 'URGENT ' : ''}ticket T-${ticket.number}`,
-      body: `${me.name}: ${short(ticket.title)}${ticket.dueAt ? ' (has a due date)' : ''}`,
-      data: { screen: 'ticket', ticketId: ticket._id },
-    });
+    await notifyAssigned(ticket, `${me.name}: ${short(ticket.title)}${ticket.dueAt ? ' (has a due date)' : ''}`);
   }
   res.status(201).json({ success: true, ticket: ticket.toPublic() });
 }
@@ -133,6 +129,7 @@ async function list(req, res) {
   const and = [scopeFilter(req.user)];
 
   if (status === 'active') and.push({ status: { $in: ACTIVE } });
+  else if (status === 'to_accept') and.push({ status: { $in: ACTIVE }, 'accept.required': true, 'accept.acceptedAt': null });
   else if (status) and.push({ status: { $in: status.split(',') } });
   if (assignedTo) and.push({ assignedTo });
   if (type) and.push({ type });
@@ -169,9 +166,10 @@ async function ticketSummary(filter) {
   const end = await endOfToday();
   const weekAgo = new Date(now - 7 * 86400000);
   const s = { pending_approval: 0, open: 0, in_progress: 0, waiting: 0, done: 0, verified: 0, cancelled: 0, rejected: 0,
-    active: 0, overdue: 0, dueToday: 0, followUpsDue: 0, doneLast7Days: 0 };
+    active: 0, overdue: 0, dueToday: 0, followUpsDue: 0, doneLast7Days: 0, toAccept: 0 };
   for (const t of tickets) {
     s[t.status] += 1;
+    if (t.awaitingAccept) s.toAccept += 1;
     if (ACTIVE.includes(t.status)) {
       s.active += 1;
       if (t.dueAt && t.dueAt < now) s.overdue += 1;
@@ -207,13 +205,18 @@ async function update(req, res) {
   if (data.assignedTo && String(data.assignedTo) !== String(ticket.assignedTo)) {
     const [oldU, newU] = await Promise.all([User.findById(ticket.assignedTo), activeAssignee(data.assignedTo)]);
     ticket.assignedTo = newU._id;
+    if (ACTIVE.includes(ticket.status)) ticket.requestAccept(me);
     await log(ticket, me, 'assigned', { from: oldU?.name, to: newU.name });
-    await notifyUsers([newU._id], {
-      type: 'ticket_assigned',
-      title: `Ticket T-${ticket.number} assigned to you`,
-      body: `${me.name}: ${short(data.title || ticket.title)}`,
-      data: { screen: 'ticket', ticketId: ticket._id },
-    });
+    if (ticket.awaitingAccept) {
+      await notifyAssigned(ticket, `${me.name}: ${short(data.title || ticket.title)}`);
+    } else if (String(newU._id) !== String(me._id)) {
+      await notifyUsers([newU._id], {
+        type: 'ticket_assigned',
+        title: `Ticket T-${ticket.number} assigned to you`,
+        body: `${me.name}: ${short(data.title || ticket.title)}`,
+        data: { screen: 'ticket', ticketId: ticket._id },
+      });
+    }
   }
   if (data.priority && data.priority !== ticket.priority) {
     await log(ticket, me, 'priority', { from: ticket.priority, to: data.priority });
@@ -261,6 +264,10 @@ async function changeStatus(req, res) {
     if (ticket.type === 'lead' && !outcome) throw new ApiError(400, 'For a lead, choose the outcome: won or lost');
   }
 
+  // The assignee working on it counts as accepting it.
+  const autoAccepted = ticket.awaitingAccept && String(ticket.assignedTo) === String(me._id);
+  if (autoAccepted) ticket.accept.acceptedAt = new Date();
+
   ticket.status = status;
   if (status === 'done') { ticket.doneAt = new Date(); if (outcome) ticket.outcome = outcome; }
   if (status === 'verified') ticket.verifiedAt = new Date();
@@ -269,6 +276,7 @@ async function changeStatus(req, res) {
   ticket.lastActivityAt = new Date();
   await ticket.save();
 
+  if (autoAccepted) await log(ticket, me, 'accepted');
   await log(ticket, me, 'status', { from, to: status, text: note, attachments });
   const msg = {
     type: 'ticket_status',
@@ -302,6 +310,7 @@ async function approve(req, res) {
   ticket.approvedBy = me._id;
   ticket.approvedAt = new Date();
   ticket.lastActivityAt = new Date();
+  ticket.requestAccept(me);
   await ticket.save();
   await log(ticket, me, 'approved', { text: note });
 
@@ -314,15 +323,54 @@ async function approve(req, res) {
       data: { screen: 'ticket', ticketId: ticket._id },
     });
   }
-  if (String(ticket.assignedTo) !== String(me._id)) {
+  if (ticket.awaitingAccept) {
+    await notifyAssigned(ticket, short(ticket.title));
+  } else if (String(ticket.assignedTo) !== String(me._id)) {
     await notifyUsers([ticket.assignedTo], {
       type: 'ticket_assigned',
-      title: `New ${ticket.priority === 'urgent' ? 'URGENT ' : ''}ticket T-${ticket.number}`,
+      title: `T-${ticket.number} approved, you can start`,
       body: short(ticket.title),
       data: { screen: 'ticket', ticketId: ticket._id },
     });
   }
   res.json({ success: true, message: 'Ticket approved', ticket: ticket.toPublic() });
+}
+
+// First "please accept" push: rings with the alarm sound. The scheduler repeats it.
+function notifyAssigned(ticket, body) {
+  return notifyUsers([ticket.assignedTo], {
+    type: 'ticket_accept',
+    title: `New ${ticket.priority === 'urgent' ? 'URGENT ' : ''}task T-${ticket.number}: tap to accept`,
+    body,
+    data: { screen: 'ticket', ticketId: ticket._id },
+    alarm: true,
+    tag: `accept-${ticket._id}`,
+  });
+}
+
+// POST /api/tickets/:id/accept   (the assignee)
+async function accept(req, res) {
+  const ticket = await ticketFor(req.user, req.params.id);
+  const me = req.user;
+  if (String(ticket.assignedTo) !== String(me._id)) throw new ApiError(403, 'Only the person this task is assigned to can accept it');
+  if (!ticket.awaitingAccept) {
+    return res.json({ success: true, message: 'Already accepted', ticket: ticket.toPublic() });
+  }
+  ticket.accept.acceptedAt = new Date();
+  ticket.lastActivityAt = new Date();
+  await ticket.save();
+  await log(ticket, me, 'accepted');
+
+  // Tell whoever assigned it (and the creator, if different).
+  const tell = [...new Set([ticket.accept.requestedBy, ticket.createdBy].filter(Boolean).map(String))].filter((id) => id !== String(me._id));
+  const mins = Math.round((ticket.accept.acceptedAt - ticket.accept.requestedAt) / 60000);
+  await notifyUsers(tell, {
+    type: 'ticket_status',
+    title: `${me.name} accepted T-${ticket.number}`,
+    body: `${short(ticket.title, 60)}${mins >= 1 ? ` (after ${mins} min)` : ''}`,
+    data: { screen: 'ticket', ticketId: ticket._id },
+  });
+  res.json({ success: true, message: 'Task accepted', ticket: ticket.toPublic() });
 }
 
 // POST /api/tickets/:id/reject   { note }   (admin)
@@ -383,4 +431,4 @@ async function clearFollowUp(req, res) {
   res.json({ success: true, ticket: ticket.toPublic() });
 }
 
-module.exports = { approve, reject, create, list, summary, ticketSummary, followUpsDue, getOne, update, changeStatus, addComment, setFollowUp, clearFollowUp };
+module.exports = { accept, approve, reject, create, list, summary, ticketSummary, followUpsDue, getOne, update, changeStatus, addComment, setFollowUp, clearFollowUp };

@@ -5,7 +5,9 @@ const { checkTimeOrder } = require('../validators/schemas');
 
 function toPublic(s) {
   return { timezone: s.timezone, shiftStart: s.shiftStart, lateAfter: s.lateAfter, halfDayAfter: s.halfDayAfter, office: s.office, faceMatchThreshold: s.faceMatchThreshold,
-    remindersEnabled: s.remindersEnabled, selfieRetentionDays: s.selfieRetentionDays, checkInReminderAt: s.checkInReminderAt, checkOutReminderAt: s.checkOutReminderAt, updatedAt: s.updatedAt };
+    remindersEnabled: s.remindersEnabled, selfieRetentionDays: s.selfieRetentionDays, checkInReminderAt: s.checkInReminderAt, checkOutReminderAt: s.checkOutReminderAt,
+    acceptAlarmEnabled: s.acceptAlarmEnabled, acceptAlarmEveryMinutes: s.acceptAlarmEveryMinutes, acceptAlarmFrom: s.acceptAlarmFrom,
+    acceptAlarmUntil: s.acceptAlarmUntil, acceptEscalateAfterMinutes: s.acceptEscalateAfterMinutes, updatedAt: s.updatedAt };
 }
 
 // GET /api/settings   (everyone; the app needs these to show rules)

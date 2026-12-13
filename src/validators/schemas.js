@@ -74,6 +74,11 @@ const updateSettings = z
     selfieRetentionDays: z.number().int().min(7).max(365),
     checkInReminderAt: time,
     checkOutReminderAt: time,
+    acceptAlarmEnabled: z.boolean(),
+    acceptAlarmEveryMinutes: z.number().int().min(1).max(60),
+    acceptAlarmFrom: time,
+    acceptAlarmUntil: time,
+    acceptEscalateAfterMinutes: z.number().int().min(5).max(1440),
   })
   .partial();
 

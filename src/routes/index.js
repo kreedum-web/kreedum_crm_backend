@@ -78,6 +78,7 @@ router.get('/tickets/:id', requireAuth, tickets.getOne);
 router.patch('/tickets/:id', admin, validate(s.ticketUpdate), tickets.update);
 router.post('/tickets/:id/status', requireAuth, validate(s.ticketStatus), tickets.changeStatus);
 router.post('/tickets/:id/approve', admin, validate(s.ticketApprove), tickets.approve);
+router.post('/tickets/:id/accept', requireAuth, tickets.accept);
 router.post('/tickets/:id/reject', admin, validate(s.ticketReject), tickets.reject);
 router.post('/tickets/:id/comments', requireAuth, validate(s.ticketComment), tickets.addComment);
 router.put('/tickets/:id/follow-up', requireAuth, validate(s.followUp), tickets.setFollowUp);
