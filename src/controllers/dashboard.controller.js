@@ -7,6 +7,7 @@ const { ApiError } = require('../utils/ApiError');
 const { localParts } = require('../utils/time');
 const { buildTodayBoard, monthFor } = require('./attendance.controller');
 const { ticketSummary } = require('./ticket.controller');
+const { lockState } = require('../services/nightLock');
 
 // GET /api/dashboard   (admin Home tab)
 async function adminDashboard(_req, res) {
@@ -49,6 +50,7 @@ async function employeeOverview(req, res) {
   res.json({
     success: true,
     employee: user.toPublic(),
+    lock: lockState(settings, user), // night lock: admin can unlock the app for them
     today: month.days.find((d) => d.date === today) || null,
     attendanceThisMonth: month.summary,
     tickets,

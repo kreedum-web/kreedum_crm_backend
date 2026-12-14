@@ -19,6 +19,14 @@ const { assertOurPhoto } = require('../utils/cloudinary');
 const { localParts } = require('../utils/time');
 const { zonedToDate } = require('../services/attendance.service');
 const { notifyUsers, notifyAdmins } = require('../services/notify');
+const categories = require('../models/Category');
+
+// The ticket type must be one of the admin's types (Settings → Ticket types).
+async function checkType(key) {
+  if (key === undefined) return;
+  const c = await categories.resolve('ticket_type', key);
+  if (!c || c.key !== key) throw new ApiError(400, 'Unknown ticket type. Pick one from the list.');
+}
 
 const STATUS_LABEL = {
   pending_approval: 'Waiting for approval', open: 'Open', in_progress: 'In progress', waiting: 'Waiting',
@@ -88,6 +96,7 @@ async function endOfToday() {
 async function create(req, res) {
   const data = req.valid;
   const me = req.user;
+  await checkType(data.type);
 
   const assignee = await activeAssignee(data.assignedTo || me._id);
   const assigneeId = assignee._id;
@@ -201,6 +210,7 @@ async function update(req, res) {
   const ticket = await ticketFor(req.user, req.params.id);
   const data = req.valid;
   const me = req.user;
+  await checkType(data.type);
 
   if (data.assignedTo && String(data.assignedTo) !== String(ticket.assignedTo)) {
     const [oldU, newU] = await Promise.all([User.findById(ticket.assignedTo), activeAssignee(data.assignedTo)]);

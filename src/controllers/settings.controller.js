@@ -7,7 +7,8 @@ function toPublic(s) {
   return { timezone: s.timezone, shiftStart: s.shiftStart, lateAfter: s.lateAfter, halfDayAfter: s.halfDayAfter, office: s.office, faceMatchThreshold: s.faceMatchThreshold,
     remindersEnabled: s.remindersEnabled, selfieRetentionDays: s.selfieRetentionDays, checkInReminderAt: s.checkInReminderAt, checkOutReminderAt: s.checkOutReminderAt,
     acceptAlarmEnabled: s.acceptAlarmEnabled, acceptAlarmEveryMinutes: s.acceptAlarmEveryMinutes, acceptAlarmFrom: s.acceptAlarmFrom,
-    acceptAlarmUntil: s.acceptAlarmUntil, acceptEscalateAfterMinutes: s.acceptEscalateAfterMinutes, updatedAt: s.updatedAt };
+    acceptAlarmUntil: s.acceptAlarmUntil, acceptEscalateAfterMinutes: s.acceptEscalateAfterMinutes,
+    nightLockEnabled: s.nightLockEnabled, nightLockAt: s.nightLockAt, nightUnlockAt: s.nightUnlockAt, updatedAt: s.updatedAt };
 }
 
 // GET /api/settings   (everyone; the app needs these to show rules)
@@ -25,6 +26,9 @@ async function update(req, res) {
   if (!checkTimeOrder(next)) {
     throw new ApiError(400, 'Times must be in order: shift start ≤ late after < half day after');
   }
+  const lockAt = times.nightLockAt ?? s.nightLockAt;
+  const unlockAt = times.nightUnlockAt ?? s.nightUnlockAt;
+  if (lockAt === unlockAt) throw new ApiError(400, 'Night lock and unlock times must be different');
   Object.assign(s, times);
   if (office) s.office = { ...s.office.toObject(), ...office };
   await s.save();

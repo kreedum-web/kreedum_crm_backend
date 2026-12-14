@@ -44,6 +44,12 @@ const settingsSchema = new mongoose.Schema(
     acceptAlarmUntil: { type: String, default: '21:00' },
     // Not accepted after this many minutes: admins (and whoever assigned it) are told, once.
     acceptEscalateAfterMinutes: { type: Number, default: 30, min: 5, max: 1440 },
+
+    // Night lock: employees can't use the app between these times (office time).
+    // The app opens again by itself at nightUnlockAt. Admin can open it for one person.
+    nightLockEnabled: { type: Boolean, default: false },
+    nightLockAt: { type: String, default: '21:00' },
+    nightUnlockAt: { type: String, default: '08:00' },
   },
   { timestamps: true }
 );

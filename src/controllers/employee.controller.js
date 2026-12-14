@@ -7,6 +7,8 @@ const { WEEK_DAYS } = require('../utils/time');
 const govIdUtil = require('../utils/govId');
 const { checkGovIdPhoto, protectedViewUrl } = require('../utils/cloudinary');
 const { Department, ensureDefaults } = require('../models/Department');
+const Settings = require('../models/Settings');
+const { lockState, morningAfter } = require('../services/nightLock');
 
 // Department must be one from the admin's list (stored by its proper name).
 async function checkDepartment(name) {
@@ -70,7 +72,8 @@ async function create(req, res) {
 // Later this will also include attendance summary, tickets and leaves.
 async function getOne(req, res) {
   const user = await findUserOr404(req.params.id);
-  res.json({ success: true, employee: user.toPublic() });
+  // lock: is the app night-locked for them right now (admin can unlock it).
+  res.json({ success: true, employee: user.toPublic(), lock: lockState(await Settings.get(), user) });
 }
 
 // PATCH /api/employees/:id
@@ -111,6 +114,33 @@ async function setMyGovIdPhoto(req, res) {
     data: { employeeId: String(user._id) },
   });
   res.json({ success: true, message: 'ID photo saved', user: user.toPublic() });
+}
+
+// POST /api/employees/:id/unlock   { minutes? }   (admin)
+// Opens the app for this employee during night lock. No minutes = until morning.
+async function unlockApp(req, res) {
+  const user = await findUserOr404(req.params.id);
+  const settings = await Settings.get();
+  const morning = morningAfter(settings);
+  const until = req.valid.minutes ? new Date(Date.now() + req.valid.minutes * 60000) : morning;
+  user.lockOverrideUntil = until < morning ? until : morning;
+  await user.save();
+  const hhmm = new Intl.DateTimeFormat('en-IN', { timeZone: settings.timezone, hour: '2-digit', minute: '2-digit', hour12: true }).format(user.lockOverrideUntil);
+  await notify(user._id, {
+    type: 'app_unlocked',
+    title: 'App unlocked',
+    body: `${req.user.name} opened the app for you until ${hhmm}.`,
+  });
+  res.json({ success: true, message: `Unlocked until ${hhmm}`, lock: lockState(settings, user) });
+}
+
+// DELETE /api/employees/:id/unlock   (admin) – lock again now (cancels the unlock)
+async function relockApp(req, res) {
+  const user = await findUserOr404(req.params.id);
+  user.lockOverrideUntil = undefined;
+  await user.save();
+  const settings = await Settings.get();
+  res.json({ success: true, message: 'Locked again', lock: lockState(settings, user) });
 }
 
 // GET /api/employees/:id/gov-id   (admin)
@@ -209,4 +239,4 @@ async function directory(_req, res) {
   });
 }
 
-module.exports = { attachGovIdPhoto, directory, setGovIdPhoto, setMyGovIdPhoto, govIdInfo, list, create, getOne, update, block, unblock, resetPassword, resetDevice, decideWeeklyOff, pendingWeeklyOff };
+module.exports = { unlockApp, relockApp, attachGovIdPhoto, directory, setGovIdPhoto, setMyGovIdPhoto, govIdInfo, list, create, getOne, update, block, unblock, resetPassword, resetDevice, decideWeeklyOff, pendingWeeklyOff };

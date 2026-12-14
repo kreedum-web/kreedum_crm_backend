@@ -5,6 +5,7 @@ const Resource = require('../models/Resource');
 const User = require('../models/User');
 const { ApiError } = require('../utils/ApiError');
 const { assertOurPhoto, deletePhotos } = require('../utils/cloudinary');
+const categories = require('../models/Category');
 
 const byId = async (Model, id, what) => {
   if (!mongoose.isValidObjectId(id)) throw new ApiError(400, 'Invalid id');
@@ -62,7 +63,9 @@ async function deleteDepartment(req, res) {
 
 // GET /api/resources?kind=link|image|pdf   (everyone)
 async function listResources(req, res) {
-  const filter = req.valid.kind ? { kind: req.valid.kind } : {};
+  const filter = {};
+  if (req.valid.kind) filter.kind = req.valid.kind;
+  if (req.valid.category) filter.category = req.valid.category; // e.g. 'qr_code' for the QR codes page
   const items = await Resource.find(filter).sort({ title: 1 });
   res.json({ success: true, resources: items.map((r) => r.toPublic()) });
 }
@@ -72,7 +75,9 @@ async function createResource(req, res) {
   const { kind, url } = req.valid;
   if (kind === 'link' && !/^https?:\/\//i.test(url)) throw new ApiError(400, 'Link must start with http:// or https://');
   if (kind !== 'link') assertOurPhoto(url); // images/PDFs must be uploaded through the app
-  const r = await Resource.create({ ...req.valid, createdBy: req.user._id });
+  // Picked from the list, or typed as a new one (created here).
+  const cat = await categories.resolve('library', req.valid.category || 'other', req.user._id);
+  const r = await Resource.create({ ...req.valid, category: cat.key, createdBy: req.user._id });
   res.status(201).json({ success: true, resource: r.toPublic() });
 }
 
@@ -80,7 +85,9 @@ async function createResource(req, res) {
 async function updateResource(req, res) {
   const r = await byId(Resource, req.params.id, 'Item');
   if (req.valid.url && r.kind !== 'link') throw new ApiError(400, 'To change a file, delete it and upload a new one');
-  Object.assign(r, req.valid);
+  const { category, ...rest } = req.valid;
+  Object.assign(r, rest);
+  if (category) r.category = (await categories.resolve('library', category, req.user._id)).key;
   await r.save();
   res.json({ success: true, resource: r.toPublic() });
 }

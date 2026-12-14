@@ -79,6 +79,9 @@ const updateSettings = z
     acceptAlarmFrom: time,
     acceptAlarmUntil: time,
     acceptEscalateAfterMinutes: z.number().int().min(5).max(1440),
+    nightLockEnabled: z.boolean(),
+    nightLockAt: time,
+    nightUnlockAt: time,
   })
   .partial();
 
@@ -148,7 +151,8 @@ const attachments = z.array(z.object({
   type: z.enum(['image', 'pdf']).default('image'),
 })).max(10).default([]);
 const customer = z.object({ name: z.string().trim().max(80).optional(), phone: z.string().trim().max(20).optional() });
-const ticketType = z.enum(['task', 'lead', 'complaint', 'order_followup', 'other']);
+// Ticket type key (admin-managed list, checked against the database in the controller).
+const ticketType = z.string().trim().regex(/^[a-z0-9_]{1,40}$/, 'Unknown ticket type');
 const priority = z.enum(['low', 'medium', 'high', 'urgent']);
 
 const ticketCreate = z.object({
@@ -204,13 +208,36 @@ const resourceCreate = z.object({
   title: z.string().trim().min(2, 'Give it a title').max(100),
   url: z.url('Enter a full link starting with https://'),
   note: z.string().trim().max(300).optional(),
+  // An existing category key, or a NEW category name (it gets created).
+  category: z.string().trim().min(2, 'Category name is too short').max(40).optional(),
 });
 const resourceUpdate = z.object({
   title: z.string().trim().min(2).max(100),
   url: z.url(),
   note: z.string().trim().max(300),
+  category: z.string().trim().min(2).max(40),
 }).partial().refine((o) => Object.keys(o).length > 0, 'Nothing to update');
-const resourceList = z.object({ kind: z.enum(['link', 'image', 'pdf']).optional() });
+const resourceList = z.object({
+  kind: z.enum(['link', 'image', 'pdf']).optional(),
+  category: z.string().trim().max(40).optional(),
+});
+
+// ---- Ticket types / library categories ----
+const categoryGroup = z.enum(['ticket_type', 'library']);
+const categoryList = z.object({ group: categoryGroup });
+const categoryCreate = z.object({ group: categoryGroup, name: z.string().trim().min(2, 'Name is too short').max(40) });
+const categoryRename = z.object({ name: z.string().trim().min(2, 'Name is too short').max(40) });
+
+// ---- Night lock / rings ----
+const unlockRequest = z.object({ reason: z.string().trim().max(200).optional() });
+const unlockApp = z.object({ minutes: z.number().int().min(5).max(720).optional() }); // none = until morning
+const ringCreate = z.object({
+  all: z.boolean().optional(), // ring every active employee
+  userIds: z.array(objectId).max(200).optional(),
+  ticketId: objectId.optional(), // reminder for a ticket: rings its assignee
+  message: z.string().trim().max(200).optional(),
+}).refine((o) => o.all || o.ticketId || (o.userIds && o.userIds.length), 'Choose who to ring');
+const ringList = z.object({ limit: z.coerce.number().int().min(1).max(50).default(20) });
 
 // ---- Ticket approval ----
 const ticketApprove = z.object({
@@ -226,6 +253,13 @@ const notificationList = z.object({
 });
 
 module.exports = {
+  categoryList,
+  categoryCreate,
+  categoryRename,
+  unlockRequest,
+  unlockApp,
+  ringCreate,
+  ringList,
   govIdPhoto,
   department,
   resourceCreate,

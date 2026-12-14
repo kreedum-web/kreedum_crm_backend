@@ -6,6 +6,8 @@ const { requireAuth, requireRole } = require('../middleware/auth');
 const { validate } = require('../middleware/validate');
 const s = require('../validators/schemas');
 const auth = require('../controllers/auth.controller');
+const cats = require('../controllers/category.controller');
+const rings = require('../controllers/ring.controller');
 const me = require('../controllers/me.controller');
 const employees = require('../controllers/employee.controller');
 const settings = require('../controllers/settings.controller');
@@ -40,6 +42,7 @@ router.post('/me/weekly-off', requireAuth, validate(s.weeklyOffRequest), me.requ
 router.delete('/me/weekly-off/request', requireAuth, me.cancelWeeklyOffRequest);
 router.post('/me/face', requireAuth, validate(s.faceRegister), face.registerMyFace);
 router.post('/me/gov-id-photo', requireAuth, validate(s.govIdPhoto), employees.setMyGovIdPhoto);
+router.post('/me/unlock-request', requireAuth, validate(s.unlockRequest), me.requestUnlock);
 
 // ---- Photo upload (signature for direct upload to Cloudinary) ----
 router.get('/uploads/signature', requireAuth, face.uploadSignature);
@@ -94,6 +97,22 @@ router.post('/notifications/:id/read', requireAuth, notifications.markRead);
 router.get('/people', requireAuth, employees.directory);
 
 // ---- Departments ----
+// Ticket types & library categories
+router.get('/categories', requireAuth, validate(s.categoryList, 'query'), cats.listCategories);
+router.post('/categories', admin, validate(s.categoryCreate), cats.createCategory);
+router.patch('/categories/:id', admin, validate(s.categoryRename), cats.renameCategory);
+router.delete('/categories/:id', admin, cats.deleteCategory);
+
+// Ring (alarm on phones)
+router.post('/rings', admin, validate(s.ringCreate), rings.createRing);
+router.get('/rings', admin, validate(s.ringList, 'query'), rings.listRings);
+router.get('/rings/:id', admin, rings.getRing);
+router.post('/rings/:id/seen', requireAuth, rings.markSeen);
+
+// Night lock: admin opens the app for one employee (no minutes = until morning)
+router.post('/employees/:id/unlock', admin, validate(s.unlockApp), employees.unlockApp);
+router.delete('/employees/:id/unlock', admin, employees.relockApp);
+
 router.get('/departments', requireAuth, library.listDepartments);
 router.post('/departments', admin, validate(s.department), library.createDepartment);
 router.patch('/departments/:id', admin, validate(s.department), library.renameDepartment);

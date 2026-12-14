@@ -19,7 +19,8 @@ const ticketSchema = new mongoose.Schema(
     number: { type: Number, required: true, unique: true }, // shown as T-12
     title: { type: String, required: true, trim: true },
     description: { type: String, trim: true },
-    type: { type: String, enum: TYPES, default: 'task' },
+    // Key of a ticket type (models/Category.js, group 'ticket_type'); admin can add more.
+    type: { type: String, default: 'task', trim: true },
     priority: { type: String, enum: PRIORITIES, default: 'medium' },
     status: { type: String, enum: STATUSES, default: 'open' },
 

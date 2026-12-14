@@ -3,10 +3,35 @@ const { ApiError } = require('../utils/ApiError');
 const { WEEK_DAYS } = require('../utils/time');
 const { notifyAdmins } = require('../services/notify');
 const { assertOurPhoto } = require('../utils/cloudinary');
+const Settings = require('../models/Settings');
+const { lockState } = require('../services/nightLock');
 
 // GET /api/me
+// Also returns the night-lock state, so the app knows whether to show the lock screen.
 async function getMe(req, res) {
-  res.json({ success: true, user: req.user.toPublic() });
+  const settings = req.settings || (await Settings.get());
+  res.json({ success: true, user: req.user.toPublic(), lock: lockState(settings, req.user) });
+}
+
+// POST /api/me/unlock-request   { reason? }   (locked employee asks admin to open the app)
+async function requestUnlock(req, res) {
+  const user = req.user;
+  const settings = req.settings || (await Settings.get());
+  const lock = lockState(settings, user);
+  if (!lock.locked) return res.json({ success: true, message: 'The app is already open' });
+  if (user.lastUnlockRequestAt && Date.now() - user.lastUnlockRequestAt < 5 * 60000) {
+    throw new ApiError(429, 'Request already sent. Please wait a few minutes before asking again.');
+  }
+  user.lastUnlockRequestAt = new Date();
+  await user.save();
+  const reason = (req.valid?.reason || '').trim();
+  await notifyAdmins({
+    type: 'unlock_request',
+    title: `${user.name} wants to use the app tonight`,
+    body: reason ? `Reason: ${reason}` : 'Open their profile to unlock the app for them.',
+    data: { employeeId: String(user._id) },
+  });
+  res.json({ success: true, message: 'Request sent to admin' });
 }
 
 // PUT /api/me/fcm-token   { fcmToken }   (the app calls this after login)
@@ -76,4 +101,4 @@ async function clearFcmToken(req, res) {
   res.json({ success: true });
 }
 
-module.exports = { setPhoto, clearPhoto, clearFcmToken, getMe, saveFcmToken, requestWeeklyOff, cancelWeeklyOffRequest };
+module.exports = { requestUnlock, setPhoto, clearPhoto, clearFcmToken, getMe, saveFcmToken, requestWeeklyOff, cancelWeeklyOffRequest };

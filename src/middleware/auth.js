@@ -5,6 +5,8 @@ const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const { env } = require('../config/env');
 const { ApiError } = require('../utils/ApiError');
+const Settings = require('../models/Settings');
+const { lockState, allowedWhileLocked } = require('../services/nightLock');
 
 async function requireAuth(req, _res, next) {
   // The app sends:  Authorization: Bearer <token>
@@ -27,6 +29,20 @@ async function requireAuth(req, _res, next) {
   if (user.tokenVersion !== payload.tv) throw new ApiError(401, 'Session expired, please log in again');
 
   req.user = user;
+
+  // Night lock (employees only).
+  if (user.role !== 'admin') {
+    const settings = await Settings.get();
+    req.settings = settings;
+    if (settings.nightLockEnabled) {
+      const lock = lockState(settings, user);
+      req.lock = lock;
+      const path = (req.originalUrl || '').split('?')[0];
+      if (lock.locked && !allowedWhileLocked(req.method, path)) {
+        throw new ApiError(423, `The app is locked for the night. It opens at ${lock.unlockAt}.`, { code: 'NIGHT_LOCK', lock });
+      }
+    }
+  }
   next();
 }
 

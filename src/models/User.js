@@ -74,6 +74,10 @@ const userSchema = new mongoose.Schema(
     // Bumped whenever we want to log the user out everywhere
     // (password reset, block). Old login tokens stop working.
     tokenVersion: { type: Number, default: 0 },
+
+    // Night lock: admin opened the app for this person until this time.
+    lockOverrideUntil: { type: Date },
+    lastUnlockRequestAt: { type: Date },
     lastLoginAt: { type: Date },
   },
   { timestamps: true } // adds createdAt and updatedAt automatically
