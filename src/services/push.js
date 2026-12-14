@@ -55,18 +55,23 @@ async function defaultSender(token, { title, body, data, alarm, tag }) {
   const client = getClient();
   if (!client) return { ok: false, deadToken: false, skipped: true };
   try {
-    await client.send({
-      token,
-      notification: { title, body },
-      data, // values must all be strings
-      android: {
-        priority: 'high',
-        ttl: alarm ? 5 * 60 * 1000 : undefined, // an old alarm is pointless: drop it if undelivered for 5 min
-        notification: alarm
-          ? { channelId: 'task_alarm', sound: 'task_alarm', tag, priority: 'max', visibility: 'public', defaultVibrateTimings: true }
-          : { channelId: 'crm_default', sound: 'default', tag },
-      },
-    });
+    await client.send(alarm
+      // Alarm: data only. The app's own Android code (TaskAlarmNotifier.kt) shows a
+      // notification that keeps ringing until the task is accepted.
+      ? {
+          token,
+          data: { ...data, title: String(title), body: String(body || ''), tag: String(tag || '') },
+          android: { priority: 'high', ttl: 5 * 60 * 1000 }, // an old alarm is pointless: drop if undelivered for 5 min
+        }
+      : {
+          token,
+          notification: { title, body },
+          data, // values must all be strings
+          android: {
+            priority: 'high',
+            notification: { channelId: 'crm_default', sound: 'default', tag },
+          },
+        });
     return { ok: true };
   } catch (err) {
     return { ok: false, deadToken: DEAD_TOKEN.has(err.code), error: err.message };
