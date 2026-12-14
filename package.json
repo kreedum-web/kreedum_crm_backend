@@ -8,7 +8,8 @@
     "start": "node src/server.js",
     "dev": "nodemon src/server.js",
     "seed:admin": "node scripts/seedAdmin.js",
-    "reset:password": "node scripts/resetPassword.js"
+    "reset:password": "node scripts/resetPassword.js",
+    "reset:data": "node scripts/resetData.js"
   },
   "keywords": [],
   "author": "",
