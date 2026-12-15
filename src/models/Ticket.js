@@ -9,8 +9,18 @@ const PRIORITIES = ['low', 'medium', 'high', 'urgent'];
 const STATUSES = ['pending_approval', 'open', 'in_progress', 'waiting', 'done', 'verified', 'cancelled', 'rejected'];
 const ACTIVE = ['open', 'in_progress', 'waiting']; // still needs work
 
+// Photos, PDFs and voice notes. A voice note is deleted 7 days after someone other
+// than the sender first plays it (heardAt), or straight away when the ticket goes
+// to the trash; then url is cleared and deletedAt is set ("voice note expired").
 const attachmentSchema = new mongoose.Schema(
-  { url: String, name: String, type: { type: String, enum: ['image', 'pdf'], default: 'image' } },
+  {
+    url: String,
+    name: String,
+    type: { type: String, enum: ['image', 'pdf', 'audio'], default: 'image' },
+    duration: Number, // seconds (voice notes)
+    heardAt: Date,
+    deletedAt: Date,
+  },
   { _id: false }
 );
 
@@ -44,6 +54,7 @@ const ticketSchema = new mongoose.Schema(
     outcome: { type: String, enum: ['won', 'lost'] }, // for leads, set when done
 
     attachments: [attachmentSchema],
+    hasVoice: { type: Boolean, default: false }, // has a voice note that still exists (for cleanup)
     approvedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
     approvedAt: Date,
     doneAt: Date,
@@ -187,4 +198,4 @@ ticketSchema.methods.toPublic = function toPublic() {
 };
 
 const Ticket = mongoose.model('Ticket', ticketSchema);
-module.exports = { Ticket, TYPES, PRIORITIES, STATUSES, ACTIVE };
+module.exports = { attachmentSchema, Ticket, TYPES, PRIORITIES, STATUSES, ACTIVE };

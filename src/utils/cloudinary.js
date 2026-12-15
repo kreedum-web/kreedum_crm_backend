@@ -14,7 +14,8 @@ const isConfigured = () => Boolean(cfg.cloudName && cfg.apiKey && cfg.apiSecret)
 // The app must send `transformation` exactly as given, because it is part of the signature.
 // `authenticated`: the file is stored PROTECTED. Its normal link doesn't work; it
 // can only be opened through a signed, short-lived link the server creates.
-function signUpload(folder, { maxSize, authenticated } = {}) {
+// `resourceType: 'video'`: audio files (voice notes). Cloudinary stores audio as "video".
+function signUpload(folder, { maxSize, authenticated, resourceType = 'image' } = {}) {
   if (!isConfigured()) throw new ApiError(503, 'Photo upload is not configured on the server');
   const timestamp = Math.floor(Date.now() / 1000);
   const params = { folder: `${cfg.folder}/${folder}`, timestamp };
@@ -22,7 +23,7 @@ function signUpload(folder, { maxSize, authenticated } = {}) {
   if (authenticated) params.type = 'authenticated';
   const signature = cloudinary.utils.api_sign_request(params, cfg.apiSecret);
   return {
-    uploadUrl: `https://api.cloudinary.com/v1_1/${cfg.cloudName}/image/upload`,
+    uploadUrl: `https://api.cloudinary.com/v1_1/${cfg.cloudName}/${resourceType}/upload`,
     cloudName: cfg.cloudName,
     apiKey: cfg.apiKey,
     folder: params.folder,
@@ -42,14 +43,19 @@ function publicIdFromUrl(url) {
 
 // Deletes photos by their links. Returns how many Cloudinary reported deleted.
 // Cloudinary accepts at most 100 ids per call.
+// Works for photos/PDFs (".../image/upload/...") and voice notes (".../video/upload/...").
 async function deletePhotos(urls) {
   if (!isConfigured()) return 0;
   cloudinary.config({ cloud_name: cfg.cloudName, api_key: cfg.apiKey, api_secret: cfg.apiSecret });
-  const ids = [...new Set(urls.map(publicIdFromUrl).filter(Boolean))];
   let deleted = 0;
-  for (let i = 0; i < ids.length; i += 100) {
-    const res = await cloudinary.api.delete_resources(ids.slice(i, i + 100));
-    deleted += Object.values(res.deleted || {}).filter((v) => v === 'deleted' || v === 'not_found').length;
+  for (const resourceType of ['image', 'video']) {
+    const ids = [...new Set(urls.filter(Boolean)
+      .filter((u) => (resourceType === 'video') === u.includes('/video/upload/'))
+      .map(publicIdFromUrl).filter(Boolean))];
+    for (let i = 0; i < ids.length; i += 100) {
+      const res = await cloudinary.api.delete_resources(ids.slice(i, i + 100), { resource_type: resourceType });
+      deleted += Object.values(res.deleted || {}).filter((v) => v === 'deleted' || v === 'not_found').length;
+    }
   }
   return deleted;
 }

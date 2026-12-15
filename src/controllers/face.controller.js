@@ -16,7 +16,7 @@ const { notify, notifyAdmins } = require('../services/notify');
 
 // GET /api/uploads/signature?purpose=face|attendance|ticket|profile
 async function uploadSignature(req, res) {
-  const PURPOSES = ['face', 'attendance', 'ticket', 'profile', 'document', 'library', 'library_doc', 'govid'];
+  const PURPOSES = ['face', 'attendance', 'ticket', 'profile', 'document', 'library', 'library_doc', 'govid', 'voice'];
   const purpose = PURPOSES.includes(req.query.purpose) ? req.query.purpose : 'attendance';
   if (purpose.startsWith('library') && req.user.role !== 'admin') throw new ApiError(403, 'Only admin can add to the library');
   // Government ID photos go in the person's own folder; admin may upload for an employee (?for=<id>).
@@ -35,6 +35,7 @@ async function uploadSignature(req, res) {
     library: 'library',
     library_doc: 'library',
     govid: `govid/${govIdOwner}`,
+    voice: `voice/${month}`, // voice notes on tickets (deleted 7 days after they're heard)
   };
   // Cloudinary shrinks the photo as it arrives, so we store ~50-100 KB instead of
   // ~300 KB. Selfies don't need to be bigger than 600 px; ticket photos keep more detail.
@@ -43,7 +44,11 @@ async function uploadSignature(req, res) {
   res.json({
     success: true,
     // ID photos are stored protected: no public link, admin views them through short-lived links.
-    upload: signUpload(folders[purpose], { maxSize: sizes[purpose], authenticated: purpose === 'govid' }),
+    upload: signUpload(folders[purpose], {
+      maxSize: sizes[purpose],
+      authenticated: purpose === 'govid',
+      resourceType: purpose === 'voice' ? 'video' : 'image',
+    }),
   });
 }
 

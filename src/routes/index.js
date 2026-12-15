@@ -36,8 +36,11 @@ router.post('/auth/change-password', requireAuth, validate(s.changePassword), au
 router.get('/me', requireAuth, me.getMe);
 router.put('/me/fcm-token', requireAuth, validate(s.fcmToken), me.saveFcmToken);
 router.delete('/me/fcm-token', requireAuth, me.clearFcmToken);
-router.put('/me/photo', requireAuth, validate(s.profilePhoto), me.setPhoto);
-router.delete('/me/photo', requireAuth, me.clearPhoto);
+// Profile photos: only admins can change them (their own, or an employee's).
+router.put('/me/photo', [requireAuth, requireRole('admin')], validate(s.profilePhoto), me.setPhoto);
+router.delete('/me/photo', [requireAuth, requireRole('admin')], me.clearPhoto);
+router.put('/employees/:id/photo', [requireAuth, requireRole('admin')], validate(s.employeePhoto), employees.setPhoto);
+router.delete('/employees/:id/photo', [requireAuth, requireRole('admin')], employees.clearPhoto);
 router.post('/me/weekly-off', requireAuth, validate(s.weeklyOffRequest), me.requestWeeklyOff);
 router.delete('/me/weekly-off/request', requireAuth, me.cancelWeeklyOffRequest);
 router.post('/me/face', requireAuth, validate(s.faceRegister), face.registerMyFace);
@@ -90,6 +93,7 @@ router.post('/tickets/:id/approve', admin, validate(s.ticketApprove), tickets.ap
 router.post('/tickets/:id/accept', requireAuth, tickets.accept);
 router.post('/tickets/:id/reject', admin, validate(s.ticketReject), tickets.reject);
 router.post('/tickets/:id/comments', requireAuth, validate(s.ticketComment), tickets.addComment);
+router.post('/tickets/:id/voice-heard', requireAuth, validate(s.voiceHeard), tickets.voiceHeard);
 router.put('/tickets/:id/follow-up', requireAuth, validate(s.followUp), tickets.setFollowUp);
 router.delete('/tickets/:id/follow-up', requireAuth, tickets.clearFollowUp);
 

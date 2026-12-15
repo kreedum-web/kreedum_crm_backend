@@ -189,6 +189,16 @@ async function trashCleanup(now, settings) {
   return n;
 }
 
+// Once a day: delete voice notes heard more than 7 days ago.
+async function voiceDaily(now, settings) {
+  const { date } = localParts(now, settings.timezone);
+  if (!(await claimOnce(`voice-cleanup:${date}`))) return 0;
+  const { voiceCleanup } = require('../controllers/ticket.controller');
+  const n = await voiceCleanup(now);
+  if (n) console.log(`Voice cleanup: deleted ${n} voice notes heard over 7 days ago`);
+  return n;
+}
+
 // One pass of all checks. Exported so it can be tested with a fake "now".
 async function runReminders(now = new Date()) {
   const settings = await Settings.get();
@@ -205,6 +215,11 @@ async function runReminders(now = new Date()) {
     result.acceptEscalated = a.escalated;
   } catch (err) {
     console.error('Accept alarms failed:', err.message);
+  }
+  try {
+    result.voiceDeleted = await voiceDaily(now, settings);
+  } catch (err) {
+    console.error('Voice note cleanup failed (will retry tomorrow):', err.message);
   }
   try {
     result.trashDeleted = await trashCleanup(now, settings);

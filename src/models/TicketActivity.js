@@ -1,6 +1,7 @@
 // The timeline of a ticket: every comment and every change, with who and when.
 // This is what answers "what happened to the work I assigned?".
 const mongoose = require('mongoose');
+const { attachmentSchema } = require('./Ticket');
 
 const activitySchema = new mongoose.Schema(
   {
@@ -11,7 +12,8 @@ const activitySchema = new mongoose.Schema(
     text: { type: String, trim: true }, // the comment, or a note with a change
     from: { type: String }, // old value (for changes)
     to: { type: String }, // new value
-    attachments: [{ url: String, name: String, type: { type: String, default: 'image' }, _id: false }],
+    attachments: [attachmentSchema],
+    hasVoice: { type: Boolean, default: false }, // has a voice note that still exists (for cleanup)
   },
   { timestamps: { createdAt: true, updatedAt: false } }
 );

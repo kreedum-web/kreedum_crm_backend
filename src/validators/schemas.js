@@ -155,8 +155,11 @@ const leaveDecide = z.object({ note: z.string().trim().max(300).optional() });
 const attachments = z.array(z.object({
   url: photoUrl,
   name: z.string().trim().max(120).optional(),
-  type: z.enum(['image', 'pdf']).default('image'),
+  type: z.enum(['image', 'pdf', 'audio']).default('image'),
+  duration: z.number().min(0).max(130).optional(), // voice notes: up to 2 minutes
 })).max(10).default([]);
+const voiceHeard = z.object({ url: photoUrl });
+const employeePhoto = z.object({ photoUrl });
 const customer = z.object({ name: z.string().trim().max(80).optional(), phone: z.string().trim().max(20).optional() });
 // Ticket type key (admin-managed list, checked against the database in the controller).
 const ticketType = z.string().trim().regex(/^[a-z0-9_]{1,40}$/, 'Unknown ticket type');
@@ -205,7 +208,9 @@ const ticketStatus = z.object({
   outcome: z.enum(['won', 'lost']).optional(),
   attachments,
 });
-const ticketComment = z.object({ text: z.string().trim().min(1, 'Write something').max(2000), attachments });
+// Text, or just a photo / PDF / voice note.
+const ticketComment = z.object({ text: z.string().trim().max(2000).default(''), attachments })
+  .refine((o) => o.text.length > 0 || o.attachments.length > 0, { message: 'Write something', path: ['text'] });
 const followUp = z.object({
   at: z.coerce.date().refine((d) => d > new Date(Date.now() - 60000), 'Follow-up time must be in the future'),
   note: z.string().trim().max(300).optional(),
@@ -264,6 +269,8 @@ const notificationList = z.object({
 });
 
 module.exports = {
+  voiceHeard,
+  employeePhoto,
   trashList,
   categoryList,
   categoryCreate,

@@ -57,6 +57,26 @@ function checkAttachments(list = []) {
   list.forEach((a) => assertOurPhoto(a.url));
   return list;
 }
+const isVoice = (a) => a.type === 'audio';
+const hasLiveVoice = (list = []) => list.some((a) => isVoice(a) && a.url && !a.deletedAt);
+
+// Deletes every voice note of a ticket (used when it goes to the trash).
+async function removeVoiceNotes(ticket) {
+  const activities = await TicketActivity.find({ ticket: ticket._id, hasVoice: true });
+  const docs = [ticket, ...activities];
+  const urls = docs.flatMap((d) => (d.attachments || []).filter((a) => isVoice(a) && a.url && !a.deletedAt).map((a) => a.url));
+  if (!urls.length) return 0;
+  await deletePhotos(urls).catch(() => {}); // files: best effort
+  const now = new Date();
+  for (const d of docs) {
+    for (const a of d.attachments || []) {
+      if (isVoice(a) && a.url && !a.deletedAt) { a.url = undefined; a.deletedAt = now; }
+    }
+    d.hasVoice = false;
+    if (d !== ticket) await d.save();
+  }
+  return urls.length;
+}
 
 // Loads a ticket and makes sure this user is allowed to see it.
 // Tickets in the trash are hidden (only the trash screen shows them: {trashed: true}).
@@ -119,6 +139,7 @@ async function create(req, res) {
     ...rest,
     status: needsApproval ? 'pending_approval' : 'open',
     attachments: checkAttachments(data.attachments),
+    hasVoice: hasLiveVoice(data.attachments),
     assignedTo: ids,
     createdBy: me._id,
     number: await nextSeq('ticket'),
@@ -290,12 +311,12 @@ async function changeStatus(req, res) {
   if (status === 'done') { ticket.doneAt = new Date(); if (outcome) ticket.outcome = outcome; }
   if (status === 'verified') ticket.verifiedAt = new Date();
   if (ACTIVE.includes(status)) { ticket.doneAt = undefined; ticket.verifiedAt = undefined; } // reopened
-  if (attachments.length) ticket.attachments.push(...attachments);
+  ticket.attachments.push(...attachments.filter((a) => !isVoice(a))); // voice notes stay in the timeline
   ticket.lastActivityAt = new Date();
   await ticket.save();
 
   if (autoAccepted) await log(ticket, me, 'accepted');
-  await log(ticket, me, 'status', { from, to: status, text: note, attachments });
+  await log(ticket, me, 'status', { from, to: status, text: note, attachments, hasVoice: hasLiveVoice(attachments) });
   const msg = {
     type: 'ticket_status',
     title: status === 'done' ? `Review T-${ticket.number}: work submitted` : `T-${ticket.number} is now ${STATUS_LABEL[status]}`,
@@ -448,15 +469,18 @@ async function reject(req, res) {
 async function addComment(req, res) {
   const ticket = await ticketFor(req.user, req.params.id);
   const attachments = checkAttachments(req.valid.attachments);
-  const activity = await log(ticket, req.user, 'comment', { text: req.valid.text, attachments });
-  if (attachments.length) ticket.attachments.push(...attachments);
+  const activity = await log(ticket, req.user, 'comment', { text: req.valid.text, attachments, hasVoice: hasLiveVoice(attachments) });
+  // Photos/PDFs also show at the top of the ticket; voice notes only in the timeline.
+  ticket.attachments.push(...attachments.filter((a) => !isVoice(a)));
   ticket.lastActivityAt = new Date();
   await ticket.save();
   activity.by = req.user;
   await notifyUsers(othersOn(ticket, req.user), {
     type: 'ticket_comment',
-    title: `${req.user.name} commented on T-${ticket.number}`,
-    body: short(req.valid.text, 120),
+    title: hasLiveVoice(attachments)
+      ? `🎤 ${req.user.name} sent a voice note on T-${ticket.number}`
+      : `${req.user.name} commented on T-${ticket.number}`,
+    body: short(req.valid.text, 120) || 'Voice note',
     data: { screen: 'ticket', ticketId: ticket._id },
   });
   res.status(201).json({ success: true, comment: activity.toPublic() });
@@ -485,6 +509,62 @@ async function clearFollowUp(req, res) {
   res.json({ success: true, ticket: ticket.toPublic() });
 }
 
+// POST /api/tickets/:id/voice-heard   { url }
+// Someone other than the sender played a voice note: it will be deleted 7 days later.
+async function voiceHeard(req, res) {
+  const ticket = await ticketFor(req.user, req.params.id);
+  const { url } = req.valid;
+  const me = String(req.user._id);
+  let found = null;
+  let sender = null;
+  let doc = null;
+  const inTicket = (ticket.attachments || []).find((a) => isVoice(a) && a.url === url);
+  if (inTicket) { found = inTicket; sender = String(ticket.createdBy); doc = ticket; } else {
+    const activities = await TicketActivity.find({ ticket: ticket._id, hasVoice: true });
+    for (const act of activities) {
+      const a = (act.attachments || []).find((x) => isVoice(x) && x.url === url);
+      if (a) { found = a; sender = String(act.by?._id || act.by); doc = act; break; }
+    }
+  }
+  if (!found || found.deletedAt) throw new ApiError(404, 'Voice note not found (it may have expired)');
+  if (sender !== me && !found.heardAt) {
+    found.heardAt = new Date();
+    if (doc.markModified) doc.markModified('attachments');
+    await doc.save();
+  }
+  res.json({
+    success: true,
+    heardAt: found.heardAt || null,
+    deletesOn: found.heardAt ? new Date(found.heardAt.getTime() + VOICE_KEEP_DAYS * 86400000) : null,
+  });
+}
+
+const VOICE_KEEP_DAYS = 7;
+
+// Daily: voice notes heard more than 7 days ago are deleted (file + link).
+async function voiceCleanup(now = new Date()) {
+  const cutoff = new Date(now.getTime() - VOICE_KEEP_DAYS * 86400000);
+  const docs = [
+    ...(await Ticket.find({ hasVoice: true })),
+    ...(await TicketActivity.find({ hasVoice: true })),
+  ];
+  const expired = [];
+  for (const d of docs) {
+    for (const a of d.attachments || []) {
+      if (isVoice(a) && a.url && !a.deletedAt && a.heardAt && a.heardAt <= cutoff) expired.push({ d, a });
+    }
+  }
+  if (!expired.length) return 0;
+  await deletePhotos(expired.map((x) => x.a.url)); // throws if Cloudinary fails: retried tomorrow
+  for (const { a } of expired) { a.url = undefined; a.deletedAt = now; }
+  for (const d of new Set(expired.map((x) => x.d))) {
+    d.hasVoice = hasLiveVoice(d.attachments);
+    if (d.markModified) d.markModified('attachments');
+    await d.save();
+  }
+  return expired.length;
+}
+
 // ---- Trash (admin only) -----------------------------------------------------
 
 // DELETE /api/tickets/:id   – moves it to the trash (can be restored)
@@ -492,6 +572,7 @@ async function trash(req, res) {
   const ticket = await ticketFor(req.user, req.params.id);
   ticket.deletedAt = new Date();
   ticket.deletedBy = req.user._id;
+  await removeVoiceNotes(ticket); // a trashed ticket needs no voice notes: deleted for good now
   await ticket.save();
   await log(ticket, req.user, 'trashed');
   const settings = await Settings.get();
@@ -553,4 +634,4 @@ async function emptyTrash(req, res) {
   res.json({ success: true, message: `${n} ticket${n === 1 ? '' : 's'} deleted for good` });
 }
 
-module.exports = { trash, listTrash, restore, deleteForGood, emptyTrash, purgeTickets, accept, approve, reject, create, list, summary, ticketSummary, followUpsDue, getOne, update, changeStatus, addComment, setFollowUp, clearFollowUp };
+module.exports = { voiceHeard, voiceCleanup, trash, listTrash, restore, deleteForGood, emptyTrash, purgeTickets, accept, approve, reject, create, list, summary, ticketSummary, followUpsDue, getOne, update, changeStatus, addComment, setFollowUp, clearFollowUp };

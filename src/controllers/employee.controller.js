@@ -5,7 +5,7 @@ const { ApiError } = require('../utils/ApiError');
 const { notify, notifyAdmins } = require('../services/notify');
 const { WEEK_DAYS } = require('../utils/time');
 const govIdUtil = require('../utils/govId');
-const { checkGovIdPhoto, protectedViewUrl } = require('../utils/cloudinary');
+const { checkGovIdPhoto, protectedViewUrl, assertOurPhoto } = require('../utils/cloudinary');
 const { Department, ensureDefaults } = require('../models/Department');
 const Settings = require('../models/Settings');
 const { lockState, morningAfter } = require('../services/nightLock');
@@ -162,6 +162,23 @@ async function relockApp(req, res) {
   res.json({ success: true, message: 'Locked again', lock: lockState(settings, user) });
 }
 
+// PUT /api/employees/:id/photo   { photoUrl }   (admin: employees can't change their own photo)
+async function setPhoto(req, res) {
+  const user = await findUserOr404(req.params.id);
+  assertOurPhoto(req.valid.photoUrl);
+  user.photoUrl = req.valid.photoUrl;
+  await user.save();
+  res.json({ success: true, employee: user.toPublic() });
+}
+
+// DELETE /api/employees/:id/photo   (admin: back to their face-registration photo)
+async function clearPhoto(req, res) {
+  const user = await findUserOr404(req.params.id);
+  user.photoUrl = undefined;
+  await user.save();
+  res.json({ success: true, employee: user.toPublic() });
+}
+
 // GET /api/employees/:id/gov-id   (admin)
 // Returns a link to view the ID photo that stops working after 15 minutes,
 // plus the older ID number if this person has one.
@@ -258,4 +275,4 @@ async function directory(_req, res) {
   });
 }
 
-module.exports = { unlockApp, relockApp, attachGovIdPhoto, directory, setGovIdPhoto, setMyGovIdPhoto, govIdInfo, list, create, getOne, update, block, unblock, resetPassword, resetDevice, decideWeeklyOff, pendingWeeklyOff };
+module.exports = { setPhoto, clearPhoto, unlockApp, relockApp, attachGovIdPhoto, directory, setGovIdPhoto, setMyGovIdPhoto, govIdInfo, list, create, getOne, update, block, unblock, resetPassword, resetDevice, decideWeeklyOff, pendingWeeklyOff };
