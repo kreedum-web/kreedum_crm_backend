@@ -50,6 +50,9 @@ const settingsSchema = new mongoose.Schema(
     nightLockEnabled: { type: Boolean, default: false },
     nightLockAt: { type: String, default: '21:00' },
     nightUnlockAt: { type: String, default: '08:00' },
+
+    // Deleted tickets stay in the trash this many days, then are deleted for good.
+    trashRetentionDays: { type: Number, default: 30, min: 1, max: 365 },
   },
   { timestamps: true }
 );

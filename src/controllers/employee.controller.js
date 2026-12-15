@@ -9,6 +9,8 @@ const { checkGovIdPhoto, protectedViewUrl } = require('../utils/cloudinary');
 const { Department, ensureDefaults } = require('../models/Department');
 const Settings = require('../models/Settings');
 const { lockState, morningAfter } = require('../services/nightLock');
+const { rulesFor } = require('../services/attendance.service');
+const { toMinutes } = require('../utils/time');
 
 // Department must be one from the admin's list (stored by its proper name).
 async function checkDepartment(name) {
@@ -58,11 +60,27 @@ async function list(req, res) {
 }
 
 // POST /api/employees
+// Sets a person's own shift timings (null = use the company's) and checks
+// that start <= late <= half day once combined with the company's times.
+async function applyTimings(user, timings) {
+  if (!timings) return;
+  const next = { ...(user.timings?.toObject?.() || user.timings || {}) };
+  for (const k of ['shiftStart', 'lateAfter', 'halfDayAfter']) {
+    if (timings[k] !== undefined) next[k] = timings[k] || undefined;
+  }
+  const r = rulesFor({ timings: next }, await Settings.get());
+  if (!(toMinutes(r.shiftStart) <= toMinutes(r.lateAfter) && toMinutes(r.lateAfter) < toMinutes(r.halfDayAfter))) {
+    throw new ApiError(400, `Times must be in order: shift start (${r.shiftStart}) ≤ late after (${r.lateAfter}) < half day after (${r.halfDayAfter})`);
+  }
+  user.timings = next;
+}
+
 async function create(req, res) {
-  const { password, weeklyOffDay, ...data } = req.valid;
+  const { password, weeklyOffDay, timings, ...data } = req.valid;
   data.department = await checkDepartment(data.department);
   const user = new User(data);
   if (weeklyOffDay !== undefined) user.weeklyOff = { day: weeklyOffDay };
+  await applyTimings(user, timings);
   await user.setPassword(password);
   await user.save(); // a duplicate phone is caught by the error middleware (409)
   res.status(201).json({ success: true, employee: user.toPublic() });
@@ -79,9 +97,10 @@ async function getOne(req, res) {
 // PATCH /api/employees/:id
 async function update(req, res) {
   const user = await findUserOr404(req.params.id);
-  const { weeklyOffDay, ...data } = req.valid;
+  const { weeklyOffDay, timings, ...data } = req.valid;
 
   if (data.role === 'employee' && user.role === 'admin') await ensureAnotherActiveAdmin(user);
+  await applyTimings(user, timings);
 
   if (data.department !== undefined) data.department = await checkDepartment(data.department);
   Object.assign(user, data);

@@ -75,6 +75,13 @@ const userSchema = new mongoose.Schema(
     // (password reset, block). Old login tokens stop working.
     tokenVersion: { type: Number, default: 0 },
 
+    // This person's own shift timings ("HH:MM"). Empty = the company's (Attendance settings).
+    timings: {
+      shiftStart: { type: String },
+      lateAfter: { type: String },
+      halfDayAfter: { type: String },
+    },
+
     // Night lock: admin opened the app for this person until this time.
     lockOverrideUntil: { type: Date },
     lastUnlockRequestAt: { type: Date },
@@ -105,6 +112,12 @@ userSchema.methods.toPublic = function toPublic() {
     status: this.status,
     blockedReason: this.blockedReason,
     weeklyOff: this.weeklyOff,
+    // Own shift timings; missing ones use the company's.
+    timings: {
+      shiftStart: this.timings?.shiftStart || null,
+      lateAfter: this.timings?.lateAfter || null,
+      halfDayAfter: this.timings?.halfDayAfter || null,
+    },
     govId: govIdUtil.masked(this.govId), // older number-based ID, or null
     // Only whether the ID photo exists. Admins get a viewing link from /employees/:id/gov-id.
     govIdPhoto: this.govIdPhoto?.publicId

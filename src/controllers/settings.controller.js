@@ -8,7 +8,8 @@ function toPublic(s) {
     remindersEnabled: s.remindersEnabled, selfieRetentionDays: s.selfieRetentionDays, checkInReminderAt: s.checkInReminderAt, checkOutReminderAt: s.checkOutReminderAt,
     acceptAlarmEnabled: s.acceptAlarmEnabled, acceptAlarmEveryMinutes: s.acceptAlarmEveryMinutes, acceptAlarmFrom: s.acceptAlarmFrom,
     acceptAlarmUntil: s.acceptAlarmUntil, acceptEscalateAfterMinutes: s.acceptEscalateAfterMinutes,
-    nightLockEnabled: s.nightLockEnabled, nightLockAt: s.nightLockAt, nightUnlockAt: s.nightUnlockAt, updatedAt: s.updatedAt };
+    nightLockEnabled: s.nightLockEnabled, nightLockAt: s.nightLockAt, nightUnlockAt: s.nightUnlockAt,
+    trashRetentionDays: s.trashRetentionDays, updatedAt: s.updatedAt };
 }
 
 // GET /api/settings   (everyone; the app needs these to show rules)

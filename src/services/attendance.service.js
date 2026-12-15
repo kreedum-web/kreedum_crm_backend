@@ -2,7 +2,20 @@
 // easy to read and change.
 const { toMinutes, localParts, weekdayOf, datesOfMonth, fromMinutes, datesBetween } = require('../utils/time');
 
-// Check-in time (minutes since midnight) -> status, using admin's settings.
+// The timings that apply to one person: their own (set on their profile) or
+// the company's (Attendance settings). Each of the three can be set separately.
+function rulesFor(user, settings) {
+  const t = user?.timings || {};
+  return {
+    shiftStart: t.shiftStart || settings.shiftStart,
+    lateAfter: t.lateAfter || settings.lateAfter,
+    halfDayAfter: t.halfDayAfter || settings.halfDayAfter,
+    custom: Boolean(t.shiftStart || t.lateAfter || t.halfDayAfter),
+  };
+}
+
+// Check-in time (minutes since midnight) -> status. `settings` is the company
+// settings or rulesFor(user, settings).
 //   up to 12:30 -> present,  12:31–14:00 -> late,  after 14:00 -> half_day
 function statusForCheckIn(minutes, settings) {
   if (minutes <= toMinutes(settings.lateAfter)) return 'present';
@@ -95,4 +108,4 @@ function buildMonth({ month, user, records, holidays, leaves = [], settings, now
   return { month, today, days, summary };
 }
 
-module.exports = { leaveMap, statusForCheckIn, startDateOf, zonedToDate, dayView, buildMonth, punchView };
+module.exports = { rulesFor, leaveMap, statusForCheckIn, startDateOf, zonedToDate, dayView, buildMonth, punchView };

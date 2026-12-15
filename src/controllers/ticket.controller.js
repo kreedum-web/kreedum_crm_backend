@@ -15,7 +15,7 @@ const User = require('../models/User');
 const Settings = require('../models/Settings');
 const { nextSeq } = require('../models/Counter');
 const { ApiError } = require('../utils/ApiError');
-const { assertOurPhoto } = require('../utils/cloudinary');
+const { assertOurPhoto, deletePhotos } = require('../utils/cloudinary');
 const { localParts } = require('../utils/time');
 const { zonedToDate } = require('../services/attendance.service');
 const { notifyUsers, notifyAdmins } = require('../services/notify');
@@ -37,10 +37,13 @@ const short = (text, n = 80) => (text && text.length > n ? `${text.slice(0, n - 
 
 // Everyone involved in a ticket (assignee + creator), minus the person who just acted.
 function othersOn(ticket, actor) {
-  return [ticket.assignedTo, ticket.createdBy]
-    .map((p) => String(p?._id || p))
+  return [...new Set([...ticket.assigneeIds(), String(ticket.createdBy?._id || ticket.createdBy)])]
     .filter((id) => id !== String(actor._id));
 }
+
+// Fields to load for a person shown on a ticket (name + picture).
+const PERSON = 'name photoUrl face.photoUrl';
+const names = (users) => users.map((u) => u.name).join(', ');
 
 const isAdmin = (user) => user.role === 'admin';
 const EMPLOYEE_STATUSES = ['open', 'in_progress', 'waiting', 'done'];
@@ -56,31 +59,39 @@ function checkAttachments(list = []) {
 }
 
 // Loads a ticket and makes sure this user is allowed to see it.
-async function ticketFor(user, id) {
+// Tickets in the trash are hidden (only the trash screen shows them: {trashed: true}).
+async function ticketFor(user, id, { trashed = false } = {}) {
   if (!mongoose.isValidObjectId(id)) throw new ApiError(400, 'Invalid id');
   const ticket = await Ticket.findById(id);
-  if (!ticket) throw new ApiError(404, 'Ticket not found');
+  if (!ticket || Boolean(ticket.deletedAt) !== trashed) throw new ApiError(404, 'Ticket not found');
   if (!isAdmin(user)) {
     const isCreator = String(ticket.createdBy) === String(user._id);
-    // The assignee only sees it once the admin has approved it.
-    const isAssignee = String(ticket.assignedTo) === String(user._id) && !NOT_APPROVED.includes(ticket.status);
+    // Assignees only see it once the admin has approved it.
+    const isAssignee = ticket.isAssignee(user._id) && !NOT_APPROVED.includes(ticket.status);
     if (!isCreator && !isAssignee) throw new ApiError(404, 'Ticket not found'); // don't reveal that it exists
   }
   return ticket;
 }
 
-async function activeAssignee(id) {
-  if (!mongoose.isValidObjectId(id)) throw new ApiError(400, 'Invalid assignee');
-  const u = await User.findById(id);
-  if (!u || u.status !== 'active') throw new ApiError(400, 'Assignee not found or blocked');
-  return u;
+// The people a ticket is for: checks each one exists and isn't blocked.
+// Accepts `assignees` (list) or the older single `assignedTo`.
+async function activeAssignees(ids) {
+  const unique = [...new Set(ids.map(String))];
+  if (!unique.length) throw new ApiError(400, 'Choose who the ticket is for');
+  if (unique.some((id) => !mongoose.isValidObjectId(id))) throw new ApiError(400, 'Invalid assignee');
+  const users = await User.find({ _id: { $in: unique } });
+  if (users.length !== unique.length || users.some((u) => u.status !== 'active')) {
+    throw new ApiError(400, 'Assignee not found or blocked');
+  }
+  return unique.map((id) => users.find((u) => String(u._id) === id)); // keep the chosen order
 }
+const wantedAssignees = (data) => (data.assignees?.length ? data.assignees : data.assignedTo ? [data.assignedTo] : null);
 
-// Which tickets this user may see in lists.
+// Which tickets this user may see in lists (never trashed ones).
 function scopeFilter(user) {
   return isAdmin(user)
-    ? {}
-    : { $or: [{ createdBy: user._id }, { assignedTo: user._id, status: { $nin: NOT_APPROVED } }] };
+    ? { deletedAt: null }
+    : { deletedAt: null, $or: [{ createdBy: user._id }, { assignedTo: user._id, status: { $nin: NOT_APPROVED } }] };
 }
 
 // End of today (office time) as a real Date.
@@ -98,16 +109,17 @@ async function create(req, res) {
   const me = req.user;
   await checkType(data.type);
 
-  const assignee = await activeAssignee(data.assignedTo || me._id);
-  const assigneeId = assignee._id;
+  const people = await activeAssignees(wantedAssignees(data) || [me._id]);
+  const ids = people.map((u) => String(u._id));
   // Employees can suggest anyone, but the admin must approve before work starts.
   const needsApproval = !isAdmin(me);
 
+  const { assignees: _a, ...rest } = data;
   const ticket = new Ticket({
-    ...data,
+    ...rest,
     status: needsApproval ? 'pending_approval' : 'open',
     attachments: checkAttachments(data.attachments),
-    assignedTo: assigneeId,
+    assignedTo: ids,
     createdBy: me._id,
     number: await nextSeq('ticket'),
   });
@@ -117,17 +129,18 @@ async function create(req, res) {
     ticket.requestAccept(me);
   }
   await ticket.save();
-  await log(ticket, me, 'created', { text: data.description, to: assignee.name });
+  await log(ticket, me, 'created', { text: data.description, to: names(people) });
 
   if (needsApproval) {
+    const forOthers = ids.length > 1 || ids[0] !== String(me._id);
     await notifyAdmins({
       type: 'ticket_approval',
       title: `Approve ticket T-${ticket.number}?`,
-      body: `${me.name}${String(assigneeId) === String(me._id) ? '' : ` → ${assignee.name}`}: ${short(ticket.title)}`,
+      body: `${me.name}${forOthers ? ` → ${names(people)}` : ''}: ${short(ticket.title)}`,
       data: { screen: 'ticket', ticketId: ticket._id },
     }, { except: me._id });
-  } else if (String(assigneeId) !== String(me._id)) {
-    await notifyAssigned(ticket, `${me.name}: ${short(ticket.title)}${ticket.dueAt ? ' (has a due date)' : ''}`);
+  } else {
+    await notifyAssigned(ticket, ticket.pendingIds(), `${me.name}: ${short(ticket.title)}${ticket.dueAt ? ' (has a due date)' : ''}`);
   }
   res.status(201).json({ success: true, ticket: ticket.toPublic() });
 }
@@ -138,7 +151,12 @@ async function list(req, res) {
   const and = [scopeFilter(req.user)];
 
   if (status === 'active') and.push({ status: { $in: ACTIVE } });
-  else if (status === 'to_accept') and.push({ status: { $in: ACTIVE }, 'accept.required': true, 'accept.acceptedAt': null });
+  else if (status === 'to_accept') {
+    // Someone still has to accept. (Employees: tickets *they* still have to accept.)
+    const mine = isAdmin(req.user) ? {} : { assignedTo: req.user._id };
+    const pending = isAdmin(req.user) ? { 'accept.pending.0': { $exists: true } } : { 'accept.pending': req.user._id };
+    and.push({ status: { $in: ACTIVE }, $or: [pending, { 'accept.required': true, 'accept.acceptedAt': null, ...mine }] });
+  }
   else if (status) and.push({ status: { $in: status.split(',') } });
   if (assignedTo) and.push({ assignedTo });
   if (type) and.push({ type });
@@ -146,7 +164,10 @@ async function list(req, res) {
   if (overdue) and.push({ status: { $in: ACTIVE }, dueAt: { $lt: new Date() } });
   if (search) {
     const rx = new RegExp(escapeRegex(search), 'i');
-    const or = [{ title: rx }, { 'customer.name': rx }, { 'customer.phone': rx }];
+    const or = [{ title: rx }, { description: rx }, { 'customer.name': rx }, { 'customer.phone': rx }];
+    // ...or the name of someone it's assigned to.
+    const people = await User.find({ name: rx }).select('_id');
+    if (people.length) or.push({ assignedTo: { $in: people.map((u) => u._id) } });
     const num = Number(search.replace(/^t-?/i, ''));
     if (Number.isInteger(num) && num > 0) or.push({ number: num });
     and.push({ $or: or });
@@ -157,7 +178,7 @@ async function list(req, res) {
   const [total, tickets] = await Promise.all([
     Ticket.countDocuments(filter),
     Ticket.find(filter).sort(sortBy).skip((page - 1) * limit).limit(limit)
-      .populate('assignedTo', 'name').populate('createdBy', 'name'),
+      .populate('assignedTo', PERSON).populate('createdBy', PERSON),
   ]);
   res.json({ success: true, total, page, limit, tickets: tickets.map((t) => t.toPublic()) });
 }
@@ -166,11 +187,12 @@ async function list(req, res) {
 async function summary(req, res) {
   const filter = { ...scopeFilter(req.user) };
   if (req.valid.assignedTo) filter.assignedTo = req.valid.assignedTo;
-  res.json({ success: true, summary: await ticketSummary(filter) });
+  const forUser = isAdmin(req.user) ? req.valid.assignedTo || null : req.user._id;
+  res.json({ success: true, summary: await ticketSummary(filter, forUser) });
 }
 
-async function ticketSummary(filter) {
-  const tickets = await Ticket.find(filter);
+async function ticketSummary(filter, forUser = null) {
+  const tickets = await Ticket.find({ deletedAt: null, ...filter });
   const now = new Date();
   const end = await endOfToday();
   const weekAgo = new Date(now - 7 * 86400000);
@@ -178,7 +200,8 @@ async function ticketSummary(filter) {
     active: 0, overdue: 0, dueToday: 0, followUpsDue: 0, doneLast7Days: 0, toAccept: 0 };
   for (const t of tickets) {
     s[t.status] += 1;
-    if (t.awaitingAccept) s.toAccept += 1;
+    // Admin / overview: tickets someone still has to accept. Employee: ones *they* have to accept.
+    if (forUser ? t.awaitingAcceptBy(forUser) : t.awaitingAccept) s.toAccept += 1;
     if (ACTIVE.includes(t.status)) {
       s.active += 1;
       if (t.dueAt && t.dueAt < now) s.overdue += 1;
@@ -193,15 +216,15 @@ async function ticketSummary(filter) {
 // GET /api/tickets/follow-ups   (active tickets whose follow-up is due today or earlier)
 async function followUpsDue(req, res) {
   const filter = { $and: [scopeFilter(req.user), { status: { $in: ACTIVE }, followUpAt: { $lte: await endOfToday() } }] };
-  const tickets = await Ticket.find(filter).sort({ followUpAt: 1 }).populate('assignedTo', 'name');
+  const tickets = await Ticket.find(filter).sort({ followUpAt: 1 }).populate('assignedTo', PERSON);
   res.json({ success: true, count: tickets.length, tickets: tickets.map((t) => t.toPublic()) });
 }
 
 // GET /api/tickets/:id   (ticket + full timeline)
 async function getOne(req, res) {
   const ticket = await ticketFor(req.user, req.params.id);
-  await ticket.populate([{ path: 'assignedTo', select: 'name' }, { path: 'createdBy', select: 'name' }]);
-  const activity = await TicketActivity.find({ ticket: ticket._id }).sort({ createdAt: 1 }).populate('by', 'name');
+  await ticket.populate([{ path: 'assignedTo', select: PERSON }, { path: 'createdBy', select: PERSON }]);
+  const activity = await TicketActivity.find({ ticket: ticket._id }).sort({ createdAt: 1 }).populate('by', PERSON);
   res.json({ success: true, ticket: ticket.toPublic(), timeline: activity.map((a) => a.toPublic()) });
 }
 
@@ -212,22 +235,8 @@ async function update(req, res) {
   const me = req.user;
   await checkType(data.type);
 
-  if (data.assignedTo && String(data.assignedTo) !== String(ticket.assignedTo)) {
-    const [oldU, newU] = await Promise.all([User.findById(ticket.assignedTo), activeAssignee(data.assignedTo)]);
-    ticket.assignedTo = newU._id;
-    if (ACTIVE.includes(ticket.status)) ticket.requestAccept(me);
-    await log(ticket, me, 'assigned', { from: oldU?.name, to: newU.name });
-    if (ticket.awaitingAccept) {
-      await notifyAssigned(ticket, `${me.name}: ${short(data.title || ticket.title)}`);
-    } else if (String(newU._id) !== String(me._id)) {
-      await notifyUsers([newU._id], {
-        type: 'ticket_assigned',
-        title: `Ticket T-${ticket.number} assigned to you`,
-        body: `${me.name}: ${short(data.title || ticket.title)}`,
-        data: { screen: 'ticket', ticketId: ticket._id },
-      });
-    }
-  }
+  const wanted = wantedAssignees(data);
+  if (wanted) await reassign(ticket, wanted, me, short(data.title || ticket.title));
   if (data.priority && data.priority !== ticket.priority) {
     await log(ticket, me, 'priority', { from: ticket.priority, to: data.priority });
     ticket.priority = data.priority;
@@ -275,8 +284,7 @@ async function changeStatus(req, res) {
   }
 
   // The assignee working on it counts as accepting it.
-  const autoAccepted = ticket.awaitingAccept && String(ticket.assignedTo) === String(me._id);
-  if (autoAccepted) ticket.accept.acceptedAt = new Date();
+  const autoAccepted = ticket.markAccepted(me._id);
 
   ticket.status = status;
   if (status === 'done') { ticket.doneAt = new Date(); if (outcome) ticket.outcome = outcome; }
@@ -309,12 +317,17 @@ async function approve(req, res) {
   const ticket = await ticketFor(req.user, req.params.id);
   if (ticket.status !== 'pending_approval') throw new ApiError(400, 'This ticket is not waiting for approval');
   const me = req.user;
-  const { assignedTo, note } = req.valid;
+  const { note } = req.valid;
 
-  if (assignedTo && String(assignedTo) !== String(ticket.assignedTo)) {
-    const [oldU, newU] = await Promise.all([User.findById(ticket.assignedTo), activeAssignee(assignedTo)]);
-    ticket.assignedTo = newU._id;
-    await log(ticket, me, 'assigned', { from: oldU?.name, to: newU.name });
+  const wanted = wantedAssignees(req.valid);
+  if (wanted) {
+    const before = ticket.assigneeIds();
+    const people = await activeAssignees(wanted);
+    ticket.assignedTo = people.map((u) => u._id);
+    if (before.join() !== ticket.assigneeIds().join()) {
+      const old = await User.find({ _id: { $in: before } });
+      await log(ticket, me, 'assigned', { from: names(old), to: names(people) });
+    }
   }
   ticket.status = 'open';
   ticket.approvedBy = me._id;
@@ -324,31 +337,62 @@ async function approve(req, res) {
   await ticket.save();
   await log(ticket, me, 'approved', { text: note });
 
-  const assignee = await User.findById(ticket.assignedTo);
-  if (String(ticket.createdBy) !== String(ticket.assignedTo)) {
+  const assignees = await User.find({ _id: { $in: ticket.assigneeIds() } });
+  if (!ticket.isAssignee(ticket.createdBy) || ticket.assigneeIds().length > 1) {
     await notifyUsers([ticket.createdBy], {
       type: 'ticket_status',
       title: `T-${ticket.number} approved`,
-      body: `Assigned to ${assignee?.name || 'someone'}${note ? `: ${short(note)}` : ''}`,
+      body: `Assigned to ${names(assignees) || 'someone'}${note ? `: ${short(note)}` : ''}`,
       data: { screen: 'ticket', ticketId: ticket._id },
     });
   }
-  if (ticket.awaitingAccept) {
-    await notifyAssigned(ticket, short(ticket.title));
-  } else if (String(ticket.assignedTo) !== String(me._id)) {
-    await notifyUsers([ticket.assignedTo], {
-      type: 'ticket_assigned',
-      title: `T-${ticket.number} approved, you can start`,
-      body: short(ticket.title),
-      data: { screen: 'ticket', ticketId: ticket._id },
-    });
-  }
+  const pending = ticket.pendingIds();
+  await notifyAssigned(ticket, pending, short(ticket.title));
+  // People who don't need to accept (e.g. the creator) just hear it can start.
+  const startNow = ticket.assigneeIds().filter((id) => !pending.includes(id) && id !== String(me._id));
+  await notifyUsers(startNow, {
+    type: 'ticket_assigned',
+    title: `T-${ticket.number} approved, you can start`,
+    body: short(ticket.title),
+    data: { screen: 'ticket', ticketId: ticket._id },
+  });
   res.json({ success: true, message: 'Ticket approved', ticket: ticket.toPublic() });
 }
 
+// Changes who a ticket is for (admin edit). New people must accept; people who
+// stay keep their accepted state; removed people are told.
+async function reassign(ticket, wantedIds, me, titleShort) {
+  const before = ticket.assigneeIds();
+  const people = await activeAssignees(wantedIds);
+  const after = people.map((u) => String(u._id));
+  if (before.length === after.length && before.every((id) => after.includes(id))) return;
+  const added = after.filter((id) => !before.includes(id));
+  const removed = before.filter((id) => !after.includes(id));
+  const old = await User.find({ _id: { $in: before } });
+  ticket.assignedTo = after;
+  await log(ticket, me, 'assigned', { from: names(old), to: names(people) });
+  if (ACTIVE.includes(ticket.status)) {
+    const mustAccept = ticket.requestAccept(me, added);
+    await notifyAssigned(ticket, mustAccept, `${me.name}: ${titleShort}`);
+    await notifyUsers(added.filter((id) => !mustAccept.includes(id) && id !== String(me._id)), {
+      type: 'ticket_assigned',
+      title: `Ticket T-${ticket.number} assigned to you`,
+      body: `${me.name}: ${titleShort}`,
+      data: { screen: 'ticket', ticketId: ticket._id },
+    });
+  }
+  await notifyUsers(removed.filter((id) => id !== String(me._id)), {
+    type: 'ticket_status',
+    title: `T-${ticket.number} is no longer assigned to you`,
+    body: titleShort,
+    data: { screen: 'tickets' },
+  });
+}
+
 // First "please accept" push: rings with the alarm sound. The scheduler repeats it.
-function notifyAssigned(ticket, body) {
-  return notifyUsers([ticket.assignedTo], {
+function notifyAssigned(ticket, userIds, body) {
+  if (!userIds.length) return null;
+  return notifyUsers(userIds, {
     type: 'ticket_accept',
     title: `New ${ticket.priority === 'urgent' ? 'URGENT ' : ''}task T-${ticket.number}: tap to accept`,
     body,
@@ -362,18 +406,18 @@ function notifyAssigned(ticket, body) {
 async function accept(req, res) {
   const ticket = await ticketFor(req.user, req.params.id);
   const me = req.user;
-  if (String(ticket.assignedTo) !== String(me._id)) throw new ApiError(403, 'Only the person this task is assigned to can accept it');
-  if (!ticket.awaitingAccept) {
+  if (!ticket.isAssignee(me._id)) throw new ApiError(403, 'Only the people this task is assigned to can accept it');
+  if (!ticket.markAccepted(me._id)) {
     return res.json({ success: true, message: 'Already accepted', ticket: ticket.toPublic() });
   }
-  ticket.accept.acceptedAt = new Date();
-  ticket.lastActivityAt = new Date();
+  const acceptedAt = new Date();
+  ticket.lastActivityAt = acceptedAt;
   await ticket.save();
   await log(ticket, me, 'accepted');
 
   // Tell whoever assigned it (and the creator, if different).
   const tell = [...new Set([ticket.accept.requestedBy, ticket.createdBy].filter(Boolean).map(String))].filter((id) => id !== String(me._id));
-  const mins = Math.round((ticket.accept.acceptedAt - ticket.accept.requestedAt) / 60000);
+  const mins = Math.round((acceptedAt - (ticket.accept.requestedAt || acceptedAt)) / 60000);
   await notifyUsers(tell, {
     type: 'ticket_status',
     title: `${me.name} accepted T-${ticket.number}`,
@@ -441,4 +485,72 @@ async function clearFollowUp(req, res) {
   res.json({ success: true, ticket: ticket.toPublic() });
 }
 
-module.exports = { accept, approve, reject, create, list, summary, ticketSummary, followUpsDue, getOne, update, changeStatus, addComment, setFollowUp, clearFollowUp };
+// ---- Trash (admin only) -----------------------------------------------------
+
+// DELETE /api/tickets/:id   – moves it to the trash (can be restored)
+async function trash(req, res) {
+  const ticket = await ticketFor(req.user, req.params.id);
+  ticket.deletedAt = new Date();
+  ticket.deletedBy = req.user._id;
+  await ticket.save();
+  await log(ticket, req.user, 'trashed');
+  const settings = await Settings.get();
+  res.json({ success: true, message: `T-${ticket.number} moved to trash (kept ${settings.trashRetentionDays} days)` });
+}
+
+// GET /api/tickets/trash
+async function listTrash(req, res) {
+  const settings = await Settings.get();
+  const tickets = await Ticket.find({ deletedAt: { $ne: null } }).sort({ deletedAt: -1 }).limit(req.valid.limit)
+    .populate('assignedTo', PERSON).populate('createdBy', PERSON).populate('deletedBy', 'name');
+  res.json({
+    success: true,
+    retentionDays: settings.trashRetentionDays,
+    tickets: tickets.map((t) => ({
+      ...t.toPublic(),
+      deletedBy: t.deletedBy?.name,
+      deletesOn: new Date(t.deletedAt.getTime() + settings.trashRetentionDays * 86400000),
+    })),
+  });
+}
+
+// POST /api/tickets/:id/restore
+async function restore(req, res) {
+  const ticket = await ticketFor(req.user, req.params.id, { trashed: true });
+  ticket.deletedAt = undefined;
+  ticket.deletedBy = undefined;
+  ticket.lastActivityAt = new Date();
+  await ticket.save();
+  await log(ticket, req.user, 'restored');
+  res.json({ success: true, message: `T-${ticket.number} restored`, ticket: ticket.toPublic() });
+}
+
+// Deletes tickets for good: the ticket, its history and its photos/PDFs.
+async function purgeTickets(tickets) {
+  if (!tickets.length) return 0;
+  const ids = tickets.map((t) => t._id);
+  const activity = await TicketActivity.find({ ticket: { $in: ids } });
+  const urls = [
+    ...tickets.flatMap((t) => (t.attachments || []).map((a) => a.url)),
+    ...activity.flatMap((a) => (a.attachments || []).map((x) => x.url)),
+  ];
+  await deletePhotos([...new Set(urls)]).catch(() => {}); // files: best effort
+  await TicketActivity.deleteMany({ ticket: { $in: ids } });
+  await Ticket.deleteMany({ _id: { $in: ids } });
+  return ids.length;
+}
+
+// DELETE /api/tickets/:id/permanent
+async function deleteForGood(req, res) {
+  const ticket = await ticketFor(req.user, req.params.id, { trashed: true });
+  await purgeTickets([ticket]);
+  res.json({ success: true, message: `T-${ticket.number} deleted for good` });
+}
+
+// DELETE /api/tickets/trash   – empty the whole trash
+async function emptyTrash(req, res) {
+  const n = await purgeTickets(await Ticket.find({ deletedAt: { $ne: null } }));
+  res.json({ success: true, message: `${n} ticket${n === 1 ? '' : 's'} deleted for good` });
+}
+
+module.exports = { trash, listTrash, restore, deleteForGood, emptyTrash, purgeTickets, accept, approve, reject, create, list, summary, ticketSummary, followUpsDue, getOne, update, changeStatus, addComment, setFollowUp, clearFollowUp };

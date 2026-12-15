@@ -42,7 +42,7 @@ async function employeeOverview(req, res) {
   const today = localParts(new Date(), settings.timezone).date;
   const [month, tickets, pendingLeaves, upcomingLeaves] = await Promise.all([
     monthFor(user, today.slice(0, 7), settings),
-    ticketSummary({ assignedTo: user._id }),
+    ticketSummary({ assignedTo: user._id }, user._id),
     Leave.countDocuments({ user: user._id, status: 'pending' }),
     Leave.find({ user: user._id, status: 'approved', to: { $gte: today } }).sort({ from: 1 }),
   ]);

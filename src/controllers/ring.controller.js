@@ -19,9 +19,9 @@ async function createRing(req, res) {
   if (ticketId) {
     kind = 'ticket';
     ticket = await Ticket.findById(ticketId);
-    if (!ticket) throw new ApiError(404, 'Ticket not found');
+    if (!ticket || ticket.deletedAt) throw new ApiError(404, 'Ticket not found');
     if (!ACTIVE.includes(ticket.status)) throw new ApiError(400, 'This ticket is not active');
-    people = await User.find({ _id: ticket.assignedTo, status: 'active' });
+    people = await User.find({ _id: { $in: ticket.assigneeIds() }, status: 'active' });
   } else if (all) {
     kind = 'all';
     people = await User.find({ role: 'employee', status: 'active' });

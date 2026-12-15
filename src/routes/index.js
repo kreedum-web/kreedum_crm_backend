@@ -77,6 +77,12 @@ router.get('/tickets', requireAuth, validate(s.ticketList, 'query'), tickets.lis
 router.post('/tickets', requireAuth, validate(s.ticketCreate), tickets.create);
 router.get('/tickets/summary', requireAuth, validate(s.ticketSummaryQuery, 'query'), tickets.summary);
 router.get('/tickets/follow-ups', requireAuth, tickets.followUpsDue);
+// Trash (admin): delete = move to trash; restore; delete for good; empty
+router.get('/tickets/trash', admin, validate(s.trashList, 'query'), tickets.listTrash);
+router.delete('/tickets/trash', admin, tickets.emptyTrash);
+router.delete('/tickets/:id', admin, tickets.trash);
+router.post('/tickets/:id/restore', admin, tickets.restore);
+router.delete('/tickets/:id/permanent', admin, tickets.deleteForGood);
 router.get('/tickets/:id', requireAuth, tickets.getOne);
 router.patch('/tickets/:id', admin, validate(s.ticketUpdate), tickets.update);
 router.post('/tickets/:id/status', requireAuth, validate(s.ticketStatus), tickets.changeStatus);

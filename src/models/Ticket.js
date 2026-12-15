@@ -24,7 +24,12 @@ const ticketSchema = new mongoose.Schema(
     priority: { type: String, enum: PRIORITIES, default: 'medium' },
     status: { type: String, enum: STATUSES, default: 'open' },
 
-    assignedTo: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+    // One or more people doing the work. (Queries like { assignedTo: id } match
+    // anyone in the list.)
+    assignedTo: {
+      type: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
+      validate: [(v) => Array.isArray(v) && v.length > 0, 'Assign the ticket to at least one person'],
+    },
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
 
     dueAt: { type: Date }, // deadline
@@ -48,40 +53,100 @@ const ticketSchema = new mongoose.Schema(
     followUpNotifiedAt: Date,
     overdueNotifiedAt: Date,
 
-    // Accept: when work is given to someone else, they must tap "Accept".
+    // Accept: when work is given to someone else, each of them must tap "Accept".
     // Until then their phone rings every few minutes (see services/scheduler.js).
     accept: {
-      required: { type: Boolean, default: false },
-      requestedAt: Date, // when it was assigned (escalation timer starts here)
+      pending: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }], // still have to accept
+      accepted: [{ _id: false, user: { type: mongoose.Schema.Types.ObjectId, ref: 'User' }, at: Date }],
+      requestedAt: Date, // when it was (last) assigned (escalation timer starts here)
       requestedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
-      acceptedAt: Date,
       lastAlarmAt: Date,
       alarms: { type: Number, default: 0 },
       escalatedAt: Date,
+      // Older single-assignee tickets:
+      required: Boolean,
+      acceptedAt: Date,
     },
+
+    // Trash: admin deleted it. Hidden everywhere; admin can restore it or delete
+    // it for good. Deleted for good automatically after Settings.trashRetentionDays.
+    deletedAt: { type: Date },
+    deletedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   },
   { timestamps: true }
 );
 
 ticketSchema.index({ assignedTo: 1, status: 1 });
 ticketSchema.index({ status: 1, dueAt: 1 });
-ticketSchema.index({ 'accept.required': 1, 'accept.acceptedAt': 1 });
+ticketSchema.index({ 'accept.pending': 1, status: 1 });
+ticketSchema.index({ deletedAt: 1 });
 
-// Still waiting for the assignee to tap Accept?
+const idOf = (p) => String(p?._id || p);
+
+// Ids (strings) of everyone the ticket is assigned to.
+ticketSchema.methods.assigneeIds = function assigneeIds() {
+  const list = Array.isArray(this.assignedTo) ? this.assignedTo : [this.assignedTo];
+  return list.filter(Boolean).map(idOf);
+};
+
+ticketSchema.methods.isAssignee = function isAssignee(userId) {
+  return this.assigneeIds().includes(idOf(userId));
+};
+
+// Ids of assignees who still have to tap Accept (only while the ticket is active).
+ticketSchema.methods.pendingIds = function pendingIds() {
+  if (!ACTIVE.includes(this.status) || this.deletedAt) return [];
+  const a = this.accept || {};
+  let pending = (a.pending || []).map(idOf);
+  if (!pending.length && a.required && !a.acceptedAt) pending = this.assigneeIds(); // older tickets
+  const current = new Set(this.assigneeIds());
+  return pending.filter((id) => current.has(id));
+};
+
+// Still waiting for someone to tap Accept?
 ticketSchema.virtual('awaitingAccept').get(function awaitingAccept() {
-  return Boolean(this.accept?.required && !this.accept?.acceptedAt && ACTIVE.includes(this.status));
+  return this.pendingIds().length > 0;
 });
 
-// Called whenever the ticket is (re)assigned. [by] = who gave the work.
-// Accept is needed only when it goes to someone else (not to yourself, not
-// to the person who created it for themselves).
-ticketSchema.methods.requestAccept = function requestAccept(by) {
-  const assignee = String(this.assignedTo?._id || this.assignedTo);
-  const self = assignee === String(by?._id || by) || assignee === String(this.createdBy?._id || this.createdBy);
+ticketSchema.methods.awaitingAcceptBy = function awaitingAcceptBy(userId) {
+  return this.pendingIds().includes(idOf(userId));
+};
+
+// Called whenever people are given this work. [by] = who gave it.
+// [newIds] = the people who were just added (default: everyone assigned).
+// Accept is needed only from people who got it from someone else (not from
+// yourself, not from the person who created it for themselves).
+ticketSchema.methods.requestAccept = function requestAccept(by, newIds = this.assigneeIds()) {
+  const byId = idOf(by);
+  const creator = idOf(this.createdBy);
+  const current = new Set(this.assigneeIds());
+  const old = this.accept || {};
+  const keepPending = (old.pending || []).map(idOf).filter((id) => current.has(id));
+  const add = newIds.map(idOf).filter((id) => current.has(id) && id !== byId && id !== creator);
+  const pending = [...new Set([...keepPending, ...add])];
   const now = new Date();
-  this.accept = self
-    ? { required: false }
-    : { required: true, requestedAt: now, requestedBy: by?._id || by, lastAlarmAt: now, alarms: 0 };
+  this.accept = {
+    pending,
+    accepted: (old.accepted || []).filter((x) => current.has(idOf(x.user)) && !add.includes(idOf(x.user))),
+    requestedAt: add.length ? now : old.requestedAt,
+    requestedBy: add.length ? by?._id || by : old.requestedBy,
+    lastAlarmAt: add.length ? now : old.lastAlarmAt,
+    alarms: add.length ? 0 : old.alarms || 0,
+    escalatedAt: add.length ? undefined : old.escalatedAt,
+  };
+  return add; // who has to accept now
+};
+
+// This assignee accepted (or started working on it).
+ticketSchema.methods.markAccepted = function markAccepted(userId) {
+  const id = idOf(userId);
+  if (!this.awaitingAcceptBy(id)) return false;
+  const a = this.accept;
+  if (!(a.pending || []).length && a.required) a.pending = this.assigneeIds(); // older tickets
+  a.pending = a.pending.filter((p) => idOf(p) !== id);
+  a.accepted.push({ user: id, at: new Date() });
+  if (a.required) a.acceptedAt = a.pending.length ? undefined : new Date();
+  return true;
 };
 
 ticketSchema.virtual('isOverdue').get(function isOverdue() {
@@ -89,7 +154,8 @@ ticketSchema.virtual('isOverdue').get(function isOverdue() {
 });
 
 ticketSchema.methods.toPublic = function toPublic() {
-  const person = (p) => (p && p.name ? { id: p._id, name: p.name } : p ? { id: p } : null);
+  const person = (p) => (p && p.name ? { id: p._id, name: p.name, photoUrl: p.photoUrl || p.face?.photoUrl } : p ? { id: p } : null);
+  const assignees = (Array.isArray(this.assignedTo) ? this.assignedTo : [this.assignedTo]).filter(Boolean).map(person);
   return {
     id: this._id,
     number: this.number,
@@ -99,7 +165,8 @@ ticketSchema.methods.toPublic = function toPublic() {
     type: this.type,
     priority: this.priority,
     status: this.status,
-    assignedTo: person(this.assignedTo),
+    assignees, // everyone doing the work
+    assignedTo: assignees[0] || null, // first one (older app versions)
     createdBy: person(this.createdBy),
     dueAt: this.dueAt,
     isOverdue: this.isOverdue,
@@ -108,7 +175,9 @@ ticketSchema.methods.toPublic = function toPublic() {
     customer: this.customer?.name || this.customer?.phone ? this.customer : undefined,
     outcome: this.outcome,
     awaitingAccept: this.awaitingAccept,
-    acceptedAt: this.accept?.acceptedAt,
+    pendingAccept: this.pendingIds(), // ids still to accept
+    acceptedBy: (this.accept?.accepted || []).map((x) => ({ id: idOf(x.user), at: x.at })),
+    deletedAt: this.deletedAt,
     attachments: this.attachments,
     doneAt: this.doneAt,
     verifiedAt: this.verifiedAt,

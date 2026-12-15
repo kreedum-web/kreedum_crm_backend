@@ -67,7 +67,7 @@ async function checkIn(req, res) {
 
   const holiday = await Holiday.findOne({ date });
   const onOffDay = Boolean(holiday) || user.weeklyOff?.day === weekdayOf(date);
-  const status = svc.statusForCheckIn(minutes, settings);
+  const status = svc.statusForCheckIn(minutes, svc.rulesFor(user, settings));
 
   // A record can already exist without a check-in if the admin marked the day
   // in advance (e.g. leave). Coming to work anyway replaces that.
@@ -150,11 +150,11 @@ async function myToday(req, res) {
     serverTime: new Date(),
     localTime: `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`,
     // What will happen if they check in right now:
-    statusIfCheckInNow: svc.statusForCheckIn(minutes, settings),
+    statusIfCheckInNow: svc.statusForCheckIn(minutes, svc.rulesFor(req.user, settings)),
     canCheckIn: req.user.face?.status === 'approved' && !day.checkIn,
     canCheckOut: Boolean(day.checkIn && !day.checkOut),
     faceStatus: req.user.face?.status || 'none',
-    rules: { shiftStart: settings.shiftStart, lateAfter: settings.lateAfter, halfDayAfter: settings.halfDayAfter },
+    rules: svc.rulesFor(req.user, settings), // their own timings, or the company's
     today: day,
   });
 }
@@ -262,7 +262,7 @@ async function adminEditDay(req, res) {
 
   // Explicit status wins; otherwise a new check-in time recalculates it.
   if (status) record.status = status;
-  else if (checkIn) record.status = svc.statusForCheckIn(record.checkIn.minutes, settings);
+  else if (checkIn) record.status = svc.statusForCheckIn(record.checkIn.minutes, svc.rulesFor(user, settings));
   else if (!record.status) throw new ApiError(400, 'Choose a status for this day');
 
   record.adminEdit = { by: req.user._id, at: new Date(), note, previousStatus };

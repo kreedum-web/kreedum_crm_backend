@@ -37,6 +37,12 @@ const createEmployee = z.object({
   department: z.string().trim().max(80).optional(),
   joinedOn: z.coerce.date().optional(),
   weeklyOffDay: weekDay.optional(),
+  // This person's own timings. null (or leaving one out) = use the company's.
+  timings: z.object({
+    shiftStart: time.nullable().optional(),
+    lateAfter: time.nullable().optional(),
+    halfDayAfter: time.nullable().optional(),
+  }).optional(),
 });
 
 const updateEmployee = createEmployee
@@ -82,6 +88,7 @@ const updateSettings = z
     nightLockEnabled: z.boolean(),
     nightLockAt: time,
     nightUnlockAt: time,
+    trashRetentionDays: z.number().int().min(1).max(365),
   })
   .partial();
 
@@ -160,7 +167,8 @@ const ticketCreate = z.object({
   description: z.string().trim().max(3000).optional(),
   type: ticketType.default('task'),
   priority: priority.default('medium'),
-  assignedTo: objectId.optional(), // employees can only leave this empty (= themselves)
+  assignedTo: objectId.optional(), // older app: one person
+  assignees: z.array(objectId).min(1).max(20).optional(), // one or more people (empty = yourself)
   dueAt: z.coerce.date().optional(),
   customer: customer.optional(),
   attachments,
@@ -172,6 +180,7 @@ const ticketUpdate = z.object({
   type: ticketType,
   priority,
   assignedTo: objectId,
+  assignees: z.array(objectId).min(1, 'Choose at least one person').max(20),
   dueAt: z.coerce.date().nullable(),
   customer,
 }).partial().refine((o) => Object.keys(o).length > 0, 'Nothing to update');
@@ -188,6 +197,7 @@ const ticketList = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(30),
 });
 const ticketSummaryQuery = z.object({ assignedTo: objectId.optional() });
+const trashList = z.object({ limit: z.coerce.number().int().min(1).max(200).default(100) });
 
 const ticketStatus = z.object({
   status: z.enum(['open', 'in_progress', 'waiting', 'done', 'verified', 'cancelled']),
@@ -242,6 +252,7 @@ const ringList = z.object({ limit: z.coerce.number().int().min(1).max(50).defaul
 // ---- Ticket approval ----
 const ticketApprove = z.object({
   assignedTo: objectId.optional(),
+  assignees: z.array(objectId).min(1).max(20).optional(),
   note: z.string().trim().max(500).optional(),
 });
 const ticketReject = z.object({ note: z.string().trim().min(3, 'Tell them why').max(500) });
@@ -253,6 +264,7 @@ const notificationList = z.object({
 });
 
 module.exports = {
+  trashList,
   categoryList,
   categoryCreate,
   categoryRename,

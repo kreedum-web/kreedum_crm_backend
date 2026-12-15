@@ -56,11 +56,11 @@ async function checkOutReminder(now, settings) {
 }
 
 async function followUpReminders(now) {
-  const due = await Ticket.find({ status: { $in: ACTIVE }, followUpAt: { $lte: now }, followUpNotifiedAt: null });
+  const due = await Ticket.find({ status: { $in: ACTIVE }, followUpAt: { $lte: now }, followUpNotifiedAt: null, deletedAt: null });
   for (const t of due) {
     t.followUpNotifiedAt = now;
     await t.save(); // mark first, so a slow push never causes a double reminder
-    await notifyUsers([t.assignedTo], {
+    await notifyUsers(t.assigneeIds(), {
       type: 'follow_up_due',
       title: `Follow up: T-${t.number}`,
       body: t.followUpNote || t.title,
@@ -71,23 +71,23 @@ async function followUpReminders(now) {
 }
 
 async function overdueAlerts(now) {
-  const overdue = await Ticket.find({ status: { $in: ACTIVE }, dueAt: { $lte: now }, overdueNotifiedAt: null });
+  const overdue = await Ticket.find({ status: { $in: ACTIVE }, dueAt: { $lte: now }, overdueNotifiedAt: null, deletedAt: null });
   if (!overdue.length) return 0;
   const admins = await User.find({ role: 'admin', status: 'active' });
   for (const t of overdue) {
     t.overdueNotifiedAt = now;
     await t.save();
-    const assignee = await User.findById(t.assignedTo);
-    await notifyUsers([t.assignedTo], {
+    const assignees = await User.find({ _id: { $in: t.assigneeIds() } });
+    await notifyUsers(t.assigneeIds(), {
       type: 'ticket_overdue',
       title: `T-${t.number} is overdue`,
       body: `"${t.title}" has passed its due date. Update the status or add a comment.`,
       data: { screen: 'ticket', ticketId: t._id },
     });
-    await notifyUsers(admins.map((a) => a._id).filter((id) => String(id) !== String(t.assignedTo)), {
+    await notifyUsers(admins.map((a) => String(a._id)).filter((id) => !t.isAssignee(id)), {
       type: 'ticket_overdue',
       title: `T-${t.number} is overdue`,
-      body: `${assignee?.name || 'Employee'}: "${t.title}"`,
+      body: `${assignees.map((u) => u.name).join(', ') || 'Employee'}: "${t.title}"`,
       data: { screen: 'ticket', ticketId: t._id },
     });
   }
@@ -95,8 +95,11 @@ async function overdueAlerts(now) {
 }
 
 async function acceptAlarms(now, settings) {
-  const waiting = await Ticket.find({ status: { $in: ACTIVE }, 'accept.required': true, 'accept.acceptedAt': null })
-    .populate('assignedTo', 'name');
+  const waiting = (await Ticket.find({
+    status: { $in: ACTIVE },
+    deletedAt: null,
+    $or: [{ 'accept.pending.0': { $exists: true } }, { 'accept.required': true, 'accept.acceptedAt': null }],
+  })).filter((t) => t.awaitingAccept);
   if (!waiting.length) return { rang: 0, escalated: 0 };
 
   const { minutes } = localParts(now, settings.timezone);
@@ -106,13 +109,14 @@ async function acceptAlarms(now, settings) {
   let escalated = 0;
 
   for (const t of waiting) {
+    const pending = t.pendingIds(); // each person who still has to accept
     // Ring again.
     if (settings.acceptAlarmEnabled && ringHours && (!t.accept.lastAlarmAt || now - t.accept.lastAlarmAt >= every)) {
       t.accept.lastAlarmAt = now;
       t.accept.alarms = (t.accept.alarms || 0) + 1;
       await t.save(); // mark first, so a slow push never double-rings
       const waitedMin = Math.round((now - (t.accept.requestedAt || now)) / 60000);
-      await notifyUsers([t.assignedTo._id], {
+      await notifyUsers(pending, {
         type: 'ticket_accept',
         title: `Accept task T-${t.number}`,
         body: `${t.title} · waiting ${waitedMin} min. Open and tap Accept to stop this alarm.`,
@@ -130,11 +134,12 @@ async function acceptAlarms(now, settings) {
       await t.save();
       const admins = await User.find({ role: 'admin', status: 'active' }).select('_id');
       const ids = [...new Set([...admins.map((a) => String(a._id)), String(t.accept.requestedBy || '')])]
-        .filter((id) => id && id !== String(t.assignedTo._id));
+        .filter((id) => id && !pending.includes(id));
+      const who = (await User.find({ _id: { $in: pending } }).select('name')).map((u) => u.name).join(', ');
       await notifyUsers(ids, {
         type: 'ticket_not_accepted',
         title: `T-${t.number} not accepted yet`,
-        body: `${t.assignedTo.name} hasn't accepted "${t.title}" for ${Math.round((now - t.accept.requestedAt) / 60000)} min.`,
+        body: `${who} hasn't accepted "${t.title}" for ${Math.round((now - t.accept.requestedAt) / 60000)} min.`,
         data: { screen: 'ticket', ticketId: t._id },
       });
       escalated += 1;
@@ -172,10 +177,22 @@ async function selfieCleanup(now, settings) {
   return urls.length;
 }
 
+// Once a day: tickets in the trash longer than Settings.trashRetentionDays are deleted for good.
+async function trashCleanup(now, settings) {
+  const { date } = localParts(now, settings.timezone);
+  if (!(await claimOnce(`trash-cleanup:${date}`))) return 0;
+  const cutoff = new Date(now.getTime() - (settings.trashRetentionDays || 30) * 86400000);
+  const old = await Ticket.find({ deletedAt: { $ne: null, $lte: cutoff } }).limit(500);
+  const { purgeTickets } = require('../controllers/ticket.controller');
+  const n = await purgeTickets(old);
+  if (n) console.log(`Trash cleanup: deleted ${n} tickets older than ${settings.trashRetentionDays} days`);
+  return n;
+}
+
 // One pass of all checks. Exported so it can be tested with a fake "now".
 async function runReminders(now = new Date()) {
   const settings = await Settings.get();
-  const result = { checkIn: 0, checkOut: 0, followUps: 0, overdue: 0, selfiesDeleted: 0, acceptAlarms: 0, acceptEscalated: 0 };
+  const result = { checkIn: 0, checkOut: 0, followUps: 0, overdue: 0, selfiesDeleted: 0, acceptAlarms: 0, acceptEscalated: 0, trashDeleted: 0 };
   if (settings.remindersEnabled) {
     result.checkIn = await checkInReminder(now, settings);
     result.checkOut = await checkOutReminder(now, settings);
@@ -188,6 +205,11 @@ async function runReminders(now = new Date()) {
     result.acceptEscalated = a.escalated;
   } catch (err) {
     console.error('Accept alarms failed:', err.message);
+  }
+  try {
+    result.trashDeleted = await trashCleanup(now, settings);
+  } catch (err) {
+    console.error('Trash cleanup failed (will retry tomorrow):', err.message);
   }
   try {
     result.selfiesDeleted = await selfieCleanup(now, settings);

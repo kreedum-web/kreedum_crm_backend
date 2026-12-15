@@ -23,7 +23,7 @@ activitySchema.methods.toPublic = function toPublic() {
   return {
     id: this._id,
     kind: this.kind,
-    by: b && b.name ? { id: b._id, name: b.name } : { id: b },
+    by: b && b.name ? { id: b._id, name: b.name, photoUrl: b.photoUrl || b.face?.photoUrl } : { id: b },
     text: this.text,
     from: this.from,
     to: this.to,
