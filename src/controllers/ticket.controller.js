@@ -168,7 +168,7 @@ async function create(req, res) {
 
 // GET /api/tickets?status=&assignedTo=&type=&priority=&overdue=&search=&sort=&page=&limit=
 async function list(req, res) {
-  const { status, assignedTo, type, priority, overdue, search, sort, page, limit } = req.valid;
+  const { status, assignedTo, type, priority, overdue, dueToday, search, sort, page, limit } = req.valid;
   const and = [scopeFilter(req.user)];
 
   if (status === 'active') and.push({ status: { $in: ACTIVE } });
@@ -183,6 +183,7 @@ async function list(req, res) {
   if (type) and.push({ type });
   if (priority) and.push({ priority });
   if (overdue) and.push({ status: { $in: ACTIVE }, dueAt: { $lt: new Date() } });
+  if (dueToday) and.push({ status: { $in: ACTIVE }, dueAt: { $gte: new Date(), $lte: await endOfToday() } });
   if (search) {
     const rx = new RegExp(escapeRegex(search), 'i');
     const or = [{ title: rx }, { description: rx }, { 'customer.name': rx }, { 'customer.phone': rx }];

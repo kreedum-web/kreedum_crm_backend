@@ -215,7 +215,7 @@ async function buildTodayBoard(dateParam) {
   const rows = users.map((u) => {
     const day = svc.dayView({ date, record: byUser.get(String(u._id)), holiday, leave: leaveByUser.get(String(u._id)), user: u, today,
       startDate: svc.startDateOf(u, settings.timezone) });
-    return { employee: { id: u._id, name: u.name, designation: u.designation, photoUrl: u.face?.photoUrl },
+    return { employee: { id: u._id, name: u.name, department: u.department, photoUrl: u.photoUrl || u.face?.photoUrl },
       status: day.status, checkIn: day.checkIn?.localTime || null, checkOut: day.checkOut?.localTime || null,
       missingCheckOut: day.missingCheckOut };
   });
