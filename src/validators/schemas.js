@@ -196,7 +196,7 @@ const ticketList = z.object({
   overdue: z.enum(['true', 'false']).transform((v) => v === 'true').optional(),
   dueToday: z.enum(['true', 'false']).transform((v) => v === 'true').optional(), // due later today
   search: z.string().trim().max(80).optional(),
-  sort: z.enum(['recent', 'due']).default('recent'),
+  sort: z.enum(['priority', 'recent', 'due']).default('priority'),
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(30),
 });

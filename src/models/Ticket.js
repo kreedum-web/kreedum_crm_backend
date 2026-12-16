@@ -32,6 +32,8 @@ const ticketSchema = new mongoose.Schema(
     // Key of a ticket type (models/Category.js, group 'ticket_type'); admin can add more.
     type: { type: String, default: 'task', trim: true },
     priority: { type: String, enum: PRIORITIES, default: 'medium' },
+    // 1 low … 4 urgent. Kept in step with priority so lists can sort urgent first.
+    priorityRank: { type: Number, default: 2 },
     status: { type: String, enum: STATUSES, default: 'open' },
 
     // One or more people doing the work. (Queries like { assignedTo: id } match
@@ -91,6 +93,12 @@ ticketSchema.index({ assignedTo: 1, status: 1 });
 ticketSchema.index({ status: 1, dueAt: 1 });
 ticketSchema.index({ 'accept.pending': 1, status: 1 });
 ticketSchema.index({ deletedAt: 1 });
+ticketSchema.index({ priorityRank: -1, lastActivityAt: -1 });
+
+const rankOf = (p) => PRIORITIES.indexOf(p) + 1 || 2;
+ticketSchema.pre('save', function setRank() {
+  this.priorityRank = rankOf(this.priority);
+});
 
 const idOf = (p) => String(p?._id || p);
 
@@ -198,4 +206,11 @@ ticketSchema.methods.toPublic = function toPublic() {
 };
 
 const Ticket = mongoose.model('Ticket', ticketSchema);
-module.exports = { attachmentSchema, Ticket, TYPES, PRIORITIES, STATUSES, ACTIVE };
+// Fill priorityRank on tickets made before it existed (runs at start-up, cheap).
+async function backfillPriorityRank() {
+  for (const p of PRIORITIES) {
+    await Ticket.updateMany({ priority: p, priorityRank: { $ne: rankOf(p) } }, { $set: { priorityRank: rankOf(p) } });
+  }
+}
+
+module.exports = { attachmentSchema, Ticket, backfillPriorityRank, TYPES, PRIORITIES, STATUSES, ACTIVE };

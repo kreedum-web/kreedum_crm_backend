@@ -196,7 +196,11 @@ async function list(req, res) {
   }
 
   const filter = { $and: and };
-  const sortBy = sort === 'due' ? { dueAt: 1, priority: -1 } : { lastActivityAt: -1 };
+  const sortBy = {
+    priority: { priorityRank: -1, lastActivityAt: -1 }, // urgent → high → medium → low
+    due: { dueAt: 1, priorityRank: -1 },
+    recent: { lastActivityAt: -1 },
+  }[sort];
   const [total, tickets] = await Promise.all([
     Ticket.countDocuments(filter),
     Ticket.find(filter).sort(sortBy).skip((page - 1) * limit).limit(limit)
