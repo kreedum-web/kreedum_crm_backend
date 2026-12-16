@@ -93,6 +93,9 @@ router.post('/tickets/:id/approve', admin, validate(s.ticketApprove), tickets.ap
 router.post('/tickets/:id/accept', requireAuth, tickets.accept);
 router.post('/tickets/:id/reject', admin, validate(s.ticketReject), tickets.reject);
 router.post('/tickets/:id/comments', requireAuth, validate(s.ticketComment), tickets.addComment);
+router.post('/tickets/:id/checklist', requireAuth, validate(s.checklistAdd), tickets.addChecklistItem);
+router.patch('/tickets/:id/checklist/:itemId', requireAuth, validate(s.checklistUpdate), tickets.updateChecklistItem);
+router.delete('/tickets/:id/checklist/:itemId', requireAuth, tickets.removeChecklistItem);
 router.post('/tickets/:id/voice-heard', requireAuth, validate(s.voiceHeard), tickets.voiceHeard);
 router.put('/tickets/:id/follow-up', requireAuth, validate(s.followUp), tickets.setFollowUp);
 router.delete('/tickets/:id/follow-up', requireAuth, tickets.clearFollowUp);

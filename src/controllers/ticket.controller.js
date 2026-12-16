@@ -37,7 +37,8 @@ const short = (text, n = 80) => (text && text.length > n ? `${text.slice(0, n - 
 
 // Everyone involved in a ticket (assignee + creator), minus the person who just acted.
 function othersOn(ticket, actor) {
-  return [...new Set([...ticket.assigneeIds(), String(ticket.createdBy?._id || ticket.createdBy)])]
+  const watchers = (ticket.watchers || []).map((w) => String(w?._id || w));
+  return [...new Set([...ticket.assigneeIds(), String(ticket.createdBy?._id || ticket.createdBy), ...watchers])]
     .filter((id) => id !== String(actor._id));
 }
 
@@ -87,7 +88,7 @@ async function ticketFor(user, id, { trashed = false } = {}) {
   if (!isAdmin(user)) {
     const isCreator = String(ticket.createdBy) === String(user._id);
     // Assignees only see it once the admin has approved it.
-    const isAssignee = ticket.isAssignee(user._id) && !NOT_APPROVED.includes(ticket.status);
+    const isAssignee = (ticket.isAssignee(user._id) || ticket.isWatcher(user._id)) && !NOT_APPROVED.includes(ticket.status);
     if (!isCreator && !isAssignee) throw new ApiError(404, 'Ticket not found'); // don't reveal that it exists
   }
   return ticket;
@@ -111,7 +112,14 @@ const wantedAssignees = (data) => (data.assignees?.length ? data.assignees : dat
 function scopeFilter(user) {
   return isAdmin(user)
     ? { deletedAt: null }
-    : { deletedAt: null, $or: [{ createdBy: user._id }, { assignedTo: user._id, status: { $nin: NOT_APPROVED } }] };
+    : {
+      deletedAt: null,
+      $or: [
+        { createdBy: user._id },
+        { assignedTo: user._id, status: { $nin: NOT_APPROVED } },
+        { watchers: user._id, status: { $nin: NOT_APPROVED } }, // @mentioned
+      ],
+    };
 }
 
 // End of today (office time) as a real Date.
@@ -134,9 +142,10 @@ async function create(req, res) {
   // Employees can suggest anyone, but the admin must approve before work starts.
   const needsApproval = !isAdmin(me);
 
-  const { assignees: _a, ...rest } = data;
+  const { assignees: _a, checklist, ...rest } = data;
   const ticket = new Ticket({
     ...rest,
+    checklist: (checklist || []).map((text) => ({ text })),
     status: needsApproval ? 'pending_approval' : 'open',
     attachments: checkAttachments(data.attachments),
     hasVoice: hasLiveVoice(data.attachments),
@@ -249,7 +258,7 @@ async function followUpsDue(req, res) {
 // GET /api/tickets/:id   (ticket + full timeline)
 async function getOne(req, res) {
   const ticket = await ticketFor(req.user, req.params.id);
-  await ticket.populate([{ path: 'assignedTo', select: PERSON }, { path: 'createdBy', select: PERSON }]);
+  await ticket.populate([{ path: 'assignedTo', select: PERSON }, { path: 'createdBy', select: PERSON }, { path: 'watchers', select: PERSON }]);
   const activity = await TicketActivity.find({ ticket: ticket._id }).sort({ createdAt: 1 }).populate('by', PERSON);
   res.json({ success: true, ticket: ticket.toPublic(), timeline: activity.map((a) => a.toPublic()) });
 }
@@ -470,17 +479,35 @@ async function reject(req, res) {
   res.json({ success: true, message: 'Ticket rejected', ticket: ticket.toPublic() });
 }
 
-// POST /api/tickets/:id/comments   { text, attachments? }
+// POST /api/tickets/:id/comments   { text, attachments?, mentions? }
+// mentions = ids of people tagged with @Name: they get their own notification,
+// and people not on the ticket can then open it.
 async function addComment(req, res) {
   const ticket = await ticketFor(req.user, req.params.id);
   const attachments = checkAttachments(req.valid.attachments);
+  const mentionIds = [...new Set((req.valid.mentions || []).map(String))].filter((id) => id !== String(req.user._id));
+  const mentioned = mentionIds.length ? await User.find({ _id: { $in: mentionIds }, status: 'active' }) : [];
+  for (const u of mentioned) {
+    const id = String(u._id);
+    const onIt = ticket.isAssignee(id) || String(ticket.createdBy) === id || ticket.isWatcher(id);
+    if (!onIt && u.role !== 'admin') ticket.watchers.push(u._id);
+  }
   const activity = await log(ticket, req.user, 'comment', { text: req.valid.text, attachments, hasVoice: hasLiveVoice(attachments) });
   // Photos/PDFs also show at the top of the ticket; voice notes only in the timeline.
   ticket.attachments.push(...attachments.filter((a) => !isVoice(a)));
   ticket.lastActivityAt = new Date();
   await ticket.save();
   activity.by = req.user;
-  await notifyUsers(othersOn(ticket, req.user), {
+  const mentionedIds = mentioned.map((u) => String(u._id));
+  if (mentionedIds.length) {
+    await notifyUsers(mentionedIds, {
+      type: 'ticket_mention',
+      title: `${req.user.name} mentioned you on T-${ticket.number}`,
+      body: short(req.valid.text, 120) || short(ticket.title, 80),
+      data: { screen: 'ticket', ticketId: ticket._id },
+    });
+  }
+  await notifyUsers(othersOn(ticket, req.user).filter((id) => !mentionedIds.includes(id)), {
     type: 'ticket_comment',
     title: hasLiveVoice(attachments)
       ? `🎤 ${req.user.name} sent a voice note on T-${ticket.number}`
@@ -489,6 +516,63 @@ async function addComment(req, res) {
     data: { screen: 'ticket', ticketId: ticket._id },
   });
   res.status(201).json({ success: true, comment: activity.toPublic() });
+}
+
+// ---- Checklist --------------------------------------------------------------
+// Admin, the creator and the people it's for can add, tick and remove items.
+function assertCanEditChecklist(ticket, user) {
+  const ok = isAdmin(user) || ticket.isAssignee(user._id) || String(ticket.createdBy) === String(user._id);
+  if (!ok) throw new ApiError(403, 'Only the people on this ticket can change its checklist');
+  if (!ACTIVE.includes(ticket.status) && !isAdmin(user)) throw new ApiError(403, 'This ticket is closed');
+}
+
+function checklistItem(ticket, itemId) {
+  const item = mongoose.isValidObjectId(itemId) ? ticket.checklist.id(itemId) : null;
+  if (!item) throw new ApiError(404, 'Checklist item not found');
+  return item;
+}
+
+// POST /api/tickets/:id/checklist   { text }
+async function addChecklistItem(req, res) {
+  const ticket = await ticketFor(req.user, req.params.id);
+  assertCanEditChecklist(ticket, req.user);
+  if (ticket.checklist.length >= 30) throw new ApiError(400, 'A checklist can have up to 30 items');
+  ticket.checklist.push({ text: req.valid.text });
+  ticket.lastActivityAt = new Date();
+  await ticket.save();
+  res.status(201).json({ success: true, ticket: ticket.toPublic() });
+}
+
+// PATCH /api/tickets/:id/checklist/:itemId   { done?, text? }
+async function updateChecklistItem(req, res) {
+  const ticket = await ticketFor(req.user, req.params.id);
+  assertCanEditChecklist(ticket, req.user);
+  const item = checklistItem(ticket, req.params.itemId);
+  const { done, text } = req.valid;
+  const ticked = done !== undefined && done !== item.done;
+  if (text) item.text = text;
+  if (ticked) {
+    item.done = done;
+    item.doneBy = done ? req.user._id : undefined;
+    item.doneAt = done ? new Date() : undefined;
+  }
+  ticket.lastActivityAt = new Date();
+  await ticket.save();
+  if (ticked) {
+    const doneCount = ticket.checklist.filter((c) => c.done).length;
+    await log(ticket, req.user, 'checklist', { text: item.text, to: done ? 'done' : 'undone', from: `${doneCount}/${ticket.checklist.length}` });
+  }
+  res.json({ success: true, ticket: ticket.toPublic() });
+}
+
+// DELETE /api/tickets/:id/checklist/:itemId
+async function removeChecklistItem(req, res) {
+  const ticket = await ticketFor(req.user, req.params.id);
+  assertCanEditChecklist(ticket, req.user);
+  checklistItem(ticket, req.params.itemId).deleteOne();
+  ticket.lastActivityAt = new Date();
+  await ticket.save();
+  res.json({ success: true, ticket: ticket.toPublic() });
 }
 
 // PUT /api/tickets/:id/follow-up   { at, note? }   |   DELETE to clear it
@@ -639,4 +723,7 @@ async function emptyTrash(req, res) {
   res.json({ success: true, message: `${n} ticket${n === 1 ? '' : 's'} deleted for good` });
 }
 
-module.exports = { voiceHeard, voiceCleanup, trash, listTrash, restore, deleteForGood, emptyTrash, purgeTickets, accept, approve, reject, create, list, summary, ticketSummary, followUpsDue, getOne, update, changeStatus, addComment, setFollowUp, clearFollowUp };
+module.exports = {
+  addChecklistItem,
+  updateChecklistItem,
+  removeChecklistItem, voiceHeard, voiceCleanup, trash, listTrash, restore, deleteForGood, emptyTrash, purgeTickets, accept, approve, reject, create, list, summary, ticketSummary, followUpsDue, getOne, update, changeStatus, addComment, setFollowUp, clearFollowUp };

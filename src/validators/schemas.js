@@ -175,6 +175,7 @@ const ticketCreate = z.object({
   dueAt: z.coerce.date().optional(),
   customer: customer.optional(),
   attachments,
+  checklist: z.array(z.string().trim().min(1).max(200)).max(30).optional(), // to-do items
 });
 
 const ticketUpdate = z.object({
@@ -210,8 +211,11 @@ const ticketStatus = z.object({
   attachments,
 });
 // Text, or just a photo / PDF / voice note.
-const ticketComment = z.object({ text: z.string().trim().max(2000).default(''), attachments })
+const ticketComment = z.object({ text: z.string().trim().max(2000).default(''), attachments, mentions: z.array(objectId).max(20).optional() })
   .refine((o) => o.text.length > 0 || o.attachments.length > 0, { message: 'Write something', path: ['text'] });
+const checklistAdd = z.object({ text: z.string().trim().min(1, 'Write the item').max(200) });
+const checklistUpdate = z.object({ done: z.boolean().optional(), text: z.string().trim().min(1).max(200).optional() })
+  .refine((o) => o.done !== undefined || o.text !== undefined, 'Nothing to update');
 const followUp = z.object({
   at: z.coerce.date().refine((d) => d > new Date(Date.now() - 60000), 'Follow-up time must be in the future'),
   note: z.string().trim().max(300).optional(),
@@ -298,6 +302,8 @@ module.exports = {
   ticketSummaryQuery,
   ticketStatus,
   ticketComment,
+  checklistAdd,
+  checklistUpdate,
   followUp,
   login,
   changePassword,
