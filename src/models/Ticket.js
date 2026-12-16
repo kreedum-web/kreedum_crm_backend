@@ -58,15 +58,6 @@ const ticketSchema = new mongoose.Schema(
     attachments: [attachmentSchema],
     hasVoice: { type: Boolean, default: false }, // has a voice note that still exists (for cleanup)
 
-    // Small to-do list inside the ticket ("Quote sent", "Payment received"…).
-    checklist: [
-      {
-        text: { type: String, required: true, trim: true },
-        done: { type: Boolean, default: false },
-        doneBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
-        doneAt: Date,
-      },
-    ],
     // People @mentioned in a comment who are not assignees or the creator:
     // they can open the ticket and get its later updates.
     watchers: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
@@ -216,7 +207,6 @@ ticketSchema.methods.toPublic = function toPublic() {
     acceptedBy: (this.accept?.accepted || []).map((x) => ({ id: idOf(x.user), at: x.at })),
     deletedAt: this.deletedAt,
     attachments: this.attachments,
-    checklist: (this.checklist || []).map((c) => ({ id: c._id, text: c.text, done: c.done, doneAt: c.doneAt })),
     watchers: (this.watchers || []).map(person),
     // For "time taken": when it was approved, given to people, submitted and completed.
     approvedAt: this.approvedAt,

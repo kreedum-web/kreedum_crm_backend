@@ -142,10 +142,9 @@ async function create(req, res) {
   // Employees can suggest anyone, but the admin must approve before work starts.
   const needsApproval = !isAdmin(me);
 
-  const { assignees: _a, checklist, ...rest } = data;
+  const { assignees: _a, ...rest } = data;
   const ticket = new Ticket({
     ...rest,
-    checklist: (checklist || []).map((text) => ({ text })),
     status: needsApproval ? 'pending_approval' : 'open',
     attachments: checkAttachments(data.attachments),
     hasVoice: hasLiveVoice(data.attachments),
@@ -518,63 +517,6 @@ async function addComment(req, res) {
   res.status(201).json({ success: true, comment: activity.toPublic() });
 }
 
-// ---- Checklist --------------------------------------------------------------
-// Admin, the creator and the people it's for can add, tick and remove items.
-function assertCanEditChecklist(ticket, user) {
-  const ok = isAdmin(user) || ticket.isAssignee(user._id) || String(ticket.createdBy) === String(user._id);
-  if (!ok) throw new ApiError(403, 'Only the people on this ticket can change its checklist');
-  if (!ACTIVE.includes(ticket.status) && !isAdmin(user)) throw new ApiError(403, 'This ticket is closed');
-}
-
-function checklistItem(ticket, itemId) {
-  const item = mongoose.isValidObjectId(itemId) ? ticket.checklist.id(itemId) : null;
-  if (!item) throw new ApiError(404, 'Checklist item not found');
-  return item;
-}
-
-// POST /api/tickets/:id/checklist   { text }
-async function addChecklistItem(req, res) {
-  const ticket = await ticketFor(req.user, req.params.id);
-  assertCanEditChecklist(ticket, req.user);
-  if (ticket.checklist.length >= 30) throw new ApiError(400, 'A checklist can have up to 30 items');
-  ticket.checklist.push({ text: req.valid.text });
-  ticket.lastActivityAt = new Date();
-  await ticket.save();
-  res.status(201).json({ success: true, ticket: ticket.toPublic() });
-}
-
-// PATCH /api/tickets/:id/checklist/:itemId   { done?, text? }
-async function updateChecklistItem(req, res) {
-  const ticket = await ticketFor(req.user, req.params.id);
-  assertCanEditChecklist(ticket, req.user);
-  const item = checklistItem(ticket, req.params.itemId);
-  const { done, text } = req.valid;
-  const ticked = done !== undefined && done !== item.done;
-  if (text) item.text = text;
-  if (ticked) {
-    item.done = done;
-    item.doneBy = done ? req.user._id : undefined;
-    item.doneAt = done ? new Date() : undefined;
-  }
-  ticket.lastActivityAt = new Date();
-  await ticket.save();
-  if (ticked) {
-    const doneCount = ticket.checklist.filter((c) => c.done).length;
-    await log(ticket, req.user, 'checklist', { text: item.text, to: done ? 'done' : 'undone', from: `${doneCount}/${ticket.checklist.length}` });
-  }
-  res.json({ success: true, ticket: ticket.toPublic() });
-}
-
-// DELETE /api/tickets/:id/checklist/:itemId
-async function removeChecklistItem(req, res) {
-  const ticket = await ticketFor(req.user, req.params.id);
-  assertCanEditChecklist(ticket, req.user);
-  checklistItem(ticket, req.params.itemId).deleteOne();
-  ticket.lastActivityAt = new Date();
-  await ticket.save();
-  res.json({ success: true, ticket: ticket.toPublic() });
-}
-
 // PUT /api/tickets/:id/follow-up   { at, note? }   |   DELETE to clear it
 async function setFollowUp(req, res) {
   const ticket = await ticketFor(req.user, req.params.id);
@@ -724,6 +666,4 @@ async function emptyTrash(req, res) {
 }
 
 module.exports = {
-  addChecklistItem,
-  updateChecklistItem,
-  removeChecklistItem, voiceHeard, voiceCleanup, trash, listTrash, restore, deleteForGood, emptyTrash, purgeTickets, accept, approve, reject, create, list, summary, ticketSummary, followUpsDue, getOne, update, changeStatus, addComment, setFollowUp, clearFollowUp };
+  voiceHeard, voiceCleanup, trash, listTrash, restore, deleteForGood, emptyTrash, purgeTickets, accept, approve, reject, create, list, summary, ticketSummary, followUpsDue, getOne, update, changeStatus, addComment, setFollowUp, clearFollowUp };
