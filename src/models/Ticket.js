@@ -16,7 +16,7 @@ const attachmentSchema = new mongoose.Schema(
   {
     url: String,
     name: String,
-    type: { type: String, enum: ['image', 'pdf', 'audio'], default: 'image' },
+    type: { type: String, enum: ['image', 'pdf', 'audio', 'link'], default: 'image' }, // link: from Quick links
     duration: Number, // seconds (voice notes)
     heardAt: Date,
     deletedAt: Date,

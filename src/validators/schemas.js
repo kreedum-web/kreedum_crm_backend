@@ -153,11 +153,14 @@ const leaveDecide = z.object({ note: z.string().trim().max(300).optional() });
 
 // ---- Tickets ----
 const attachments = z.array(z.object({
-  url: photoUrl,
+  url: z.url().max(2000),
   name: z.string().trim().max(120).optional(),
-  type: z.enum(['image', 'pdf', 'audio']).default('image'),
+  type: z.enum(['image', 'pdf', 'audio', 'link']).default('image'), // link: a web link from Quick links
   duration: z.number().min(0).max(130).optional(), // voice notes: up to 2 minutes
-})).max(10).default([]);
+}).refine(
+  (a) => (a.type === 'link' ? /^https?:\/\//i.test(a.url) : a.url.startsWith('https://')),
+  { message: 'Photo must be an https link', path: ['url'] },
+)).max(10).default([]);
 const voiceHeard = z.object({ url: photoUrl });
 const employeePhoto = z.object({ photoUrl });
 const customer = z.object({ name: z.string().trim().max(80).optional(), phone: z.string().trim().max(20).optional() });

@@ -13,6 +13,7 @@ const { Ticket, ACTIVE } = require('../models/Ticket');
 const TicketActivity = require('../models/TicketActivity');
 const User = require('../models/User');
 const Settings = require('../models/Settings');
+const Resource = require('../models/Resource');
 const { nextSeq } = require('../models/Counter');
 const { ApiError } = require('../utils/ApiError');
 const { assertOurPhoto, deletePhotos } = require('../utils/cloudinary');
@@ -55,7 +56,8 @@ function log(ticket, by, kind, extra = {}) {
 }
 
 function checkAttachments(list = []) {
-  list.forEach((a) => assertOurPhoto(a.url));
+  // Links (from Quick links) can point anywhere; files must be uploaded through the app.
+  list.forEach((a) => { if (a.type !== 'link') assertOurPhoto(a.url); });
   return list;
 }
 const isVoice = (a) => a.type === 'audio';
@@ -669,11 +671,17 @@ async function purgeTickets(tickets) {
   if (!tickets.length) return 0;
   const ids = tickets.map((t) => t._id);
   const activity = await TicketActivity.find({ ticket: { $in: ids } });
-  const urls = [
-    ...tickets.flatMap((t) => (t.attachments || []).map((a) => a.url)),
-    ...activity.flatMap((a) => (a.attachments || []).map((x) => x.url)),
-  ];
-  await deletePhotos([...new Set(urls)]).catch(() => {}); // files: best effort
+  const files = [
+    ...tickets.flatMap((t) => t.attachments || []),
+    ...activity.flatMap((a) => a.attachments || []),
+  ].filter((a) => a.url && a.type !== 'link'); // links are not our files
+  let urls = [...new Set(files.map((a) => a.url))];
+  // Files picked from Quick links & files belong to the library: never delete those.
+  if (urls.length) {
+    const kept = new Set((await Resource.find({ url: { $in: urls } }).select('url')).map((r) => r.url));
+    urls = urls.filter((u) => !kept.has(u));
+  }
+  if (urls.length) await deletePhotos(urls).catch(() => {}); // files: best effort
   await TicketActivity.deleteMany({ ticket: { $in: ids } });
   await Ticket.deleteMany({ _id: { $in: ids } });
   return ids.length;
