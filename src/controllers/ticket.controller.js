@@ -247,17 +247,20 @@ async function ticketSummary(filter, forUser = null) {
   return s;
 }
 
-// GET /api/tickets/widget   (small data for the phone's home-screen widget "My tickets")
-// Only tickets assigned to the logged-in person (admin too), still open, urgent first.
+// GET /api/tickets/widget   (small data for the phone's home-screen widget)
+// Employee: "My tickets" = open tickets assigned to them.
+// Admin: "All tickets" = every open ticket in the company.
 async function widget(req, res) {
   const user = req.user;
-  const filter = { assignedTo: user._id, status: { $in: ACTIVE } };
-  const forUser = user._id;
+  const admin = isAdmin(user);
+  const filter = admin ? { status: { $in: ACTIVE } } : { assignedTo: user._id, status: { $in: ACTIVE } };
+  const forUser = admin ? null : user._id;
   const summary = await ticketSummary(filter, forUser);
   const top = await Ticket.find({ deletedAt: null, ...filter }).sort({ priorityRank: -1, dueAt: 1, lastActivityAt: -1 }).limit(40); // widget filters these by tab
   const now = new Date();
   res.json({
     success: true,
+    title: admin ? 'All tickets' : 'My tickets',
     counts: { active: summary.active, overdue: summary.overdue, dueToday: summary.dueToday, toAccept: summary.toAccept },
     tickets: top.map((t) => ({
       id: String(t._id),
@@ -266,7 +269,7 @@ async function widget(req, res) {
       priority: t.priority,
       dueAt: t.dueAt || null,
       overdue: Boolean(t.dueAt && t.dueAt < now),
-      toAccept: t.awaitingAcceptBy(forUser),
+      toAccept: forUser ? t.awaitingAcceptBy(forUser) : Boolean(t.awaitingAccept), // admin: anyone still has to accept
     })),
   });
 }
