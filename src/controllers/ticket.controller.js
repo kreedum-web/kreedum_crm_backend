@@ -247,14 +247,14 @@ async function ticketSummary(filter, forUser = null) {
   return s;
 }
 
-// GET /api/tickets/widget   (small data for the phone's home-screen widget)
-// Counts + the top open tickets (urgent first) for whoever is logged in.
+// GET /api/tickets/widget   (small data for the phone's home-screen widget "My tickets")
+// Only tickets assigned to the logged-in person (admin too), still open, urgent first.
 async function widget(req, res) {
   const user = req.user;
-  const filter = { $and: [scopeFilter(user), { status: { $in: ACTIVE } }] };
-  const forUser = isAdmin(user) ? null : user._id;
+  const filter = { assignedTo: user._id, status: { $in: ACTIVE } };
+  const forUser = user._id;
   const summary = await ticketSummary(filter, forUser);
-  const top = await Ticket.find({ deletedAt: null, ...filter }).sort({ priorityRank: -1, dueAt: 1, lastActivityAt: -1 }).limit(6);
+  const top = await Ticket.find({ deletedAt: null, ...filter }).sort({ priorityRank: -1, dueAt: 1, lastActivityAt: -1 }).limit(40); // widget filters these by tab
   const now = new Date();
   res.json({
     success: true,
@@ -266,7 +266,7 @@ async function widget(req, res) {
       priority: t.priority,
       dueAt: t.dueAt || null,
       overdue: Boolean(t.dueAt && t.dueAt < now),
-      toAccept: forUser ? t.awaitingAcceptBy(forUser) : Boolean(t.awaitingAccept),
+      toAccept: t.awaitingAcceptBy(forUser),
     })),
   });
 }
