@@ -80,6 +80,7 @@ router.get('/tickets', requireAuth, validate(s.ticketList, 'query'), tickets.lis
 router.post('/tickets', requireAuth, validate(s.ticketCreate), tickets.create);
 router.get('/tickets/summary', requireAuth, validate(s.ticketSummaryQuery, 'query'), tickets.summary);
 router.get('/tickets/follow-ups', requireAuth, tickets.followUpsDue);
+router.get('/tickets/widget', requireAuth, tickets.widget); // home-screen widget
 // Trash (admin): delete = move to trash; restore; delete for good; empty
 router.get('/tickets/trash', admin, validate(s.trashList, 'query'), tickets.listTrash);
 router.delete('/tickets/trash', admin, tickets.emptyTrash);

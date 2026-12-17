@@ -247,6 +247,30 @@ async function ticketSummary(filter, forUser = null) {
   return s;
 }
 
+// GET /api/tickets/widget   (small data for the phone's home-screen widget)
+// Counts + the top open tickets (urgent first) for whoever is logged in.
+async function widget(req, res) {
+  const user = req.user;
+  const filter = { $and: [scopeFilter(user), { status: { $in: ACTIVE } }] };
+  const forUser = isAdmin(user) ? null : user._id;
+  const summary = await ticketSummary(filter, forUser);
+  const top = await Ticket.find({ deletedAt: null, ...filter }).sort({ priorityRank: -1, dueAt: 1, lastActivityAt: -1 }).limit(6);
+  const now = new Date();
+  res.json({
+    success: true,
+    counts: { active: summary.active, overdue: summary.overdue, dueToday: summary.dueToday, toAccept: summary.toAccept },
+    tickets: top.map((t) => ({
+      id: String(t._id),
+      code: `T-${t.number}`,
+      title: t.title,
+      priority: t.priority,
+      dueAt: t.dueAt || null,
+      overdue: Boolean(t.dueAt && t.dueAt < now),
+      toAccept: forUser ? t.awaitingAcceptBy(forUser) : Boolean(t.awaitingAccept),
+    })),
+  });
+}
+
 // GET /api/tickets/follow-ups   (active tickets whose follow-up is due today or earlier)
 async function followUpsDue(req, res) {
   const filter = { $and: [scopeFilter(req.user), { status: { $in: ACTIVE }, followUpAt: { $lte: await endOfToday() } }] };
@@ -666,4 +690,5 @@ async function emptyTrash(req, res) {
 }
 
 module.exports = {
+  widget,
   voiceHeard, voiceCleanup, trash, listTrash, restore, deleteForGood, emptyTrash, purgeTickets, accept, approve, reject, create, list, summary, ticketSummary, followUpsDue, getOne, update, changeStatus, addComment, setFollowUp, clearFollowUp };

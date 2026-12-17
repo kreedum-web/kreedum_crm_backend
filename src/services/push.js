@@ -51,10 +51,26 @@ const DEAD_TOKEN = new Set([
 // Never throws: a failed push must never break the actual action (e.g. assigning a ticket).
 // [alarm]: rings with the app's alarm sound (channel "task_alarm", made by the app).
 // [tag]: a new push with the same tag replaces the old one instead of piling up.
-async function defaultSender(token, { title, body, data, alarm, tag }) {
+// [channel]: an Android channel made by the app with its own sound (see CHANNEL_SOUNDS).
+
+// Channels with a special sound. The app (MainActivity.kt) makes these channels with
+// res/raw/<sound>.mp3. Android plays the channel's sound, so both must match.
+const CHANNEL_SOUNDS = {
+  checkin_admin_v1: 'admin_checkin_notification', // admin: an employee checked in
+  checkin_reminder_v1: 'employee_checkin_notification', // employee: please check in
+};
+
+async function defaultSender(token, { title, body, data, alarm, tag, channel, silent }) {
+  const channelId = CHANNEL_SOUNDS[channel] ? channel : 'crm_default';
   const client = getClient();
   if (!client) return { ok: false, deadToken: false, skipped: true };
   try {
+    // Silent: data only, nothing shown. Wakes the app's Android code to refresh the
+    // home-screen widget, even when the app is closed.
+    if (silent) {
+      await client.send({ token, data, android: { priority: 'normal', ttl: 60 * 60 * 1000 } });
+      return { ok: true };
+    }
     await client.send(alarm
       // Alarm: data only. The app's own Android code (TaskAlarmNotifier.kt) shows a
       // notification that keeps ringing until the task is accepted.
@@ -69,7 +85,7 @@ async function defaultSender(token, { title, body, data, alarm, tag }) {
           data, // values must all be strings
           android: {
             priority: 'high',
-            notification: { channelId: 'crm_default', sound: 'default', tag },
+            notification: { channelId, sound: CHANNEL_SOUNDS[channelId] || 'default', tag },
           },
         });
     return { ok: true };
@@ -84,6 +100,7 @@ const push = {
   init: getClient, // called once at startup to check the Firebase setup
   send: (token, msg) => sender(token, msg),
   setSender: (fn) => { sender = fn || defaultSender; },
+  CHANNEL_SOUNDS,
 };
 
 module.exports = push;

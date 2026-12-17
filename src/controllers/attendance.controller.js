@@ -11,6 +11,7 @@ const { distanceMeters } = require('../utils/geo');
 const { cosineSimilarity } = require('../utils/face');
 const { assertOurPhoto } = require('../utils/cloudinary');
 const svc = require('../services/attendance.service');
+const { notifyAdmins } = require('../services/notify');
 
 // ---------------------------------------------------------------------------
 // Shared checks for check-in AND check-out: real face, real location, near shop.
@@ -85,6 +86,17 @@ async function checkIn(req, res) {
   }
 
   const labels = { present: 'on time', late: 'late', half_day: 'half day' };
+  // Tell admins, with the "employee checked in" sound. Push only (the Today board
+  // already lists check-ins), so the notification list doesn't fill up every morning.
+  notifyAdmins({
+    type: 'check_in',
+    title: `${user.name} checked in`,
+    body: `${svc.punchView(record.checkIn).localTime} · ${labels[status]}`,
+    data: { screen: 'employee', employeeId: user._id },
+    channel: 'checkin_admin_v1',
+    tag: `checkin-${user._id}`,
+    inbox: false,
+  }, { except: user._id });
   res.status(201).json({
     success: true,
     message: `Checked in at ${svc.punchView(record.checkIn).localTime} (${labels[status]})`,

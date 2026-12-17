@@ -9,6 +9,9 @@ const User = require('../models/User');
 const Notification = require('../models/Notification');
 const push = require('./push');
 
+// Notifications that change someone's ticket list (the widget reloads after them).
+const WIDGET_TYPES = /^(ticket_|follow_up_due)/;
+
 // FCM only accepts string values in `data`.
 function stringify(data = {}) {
   return Object.fromEntries(Object.entries(data).filter(([, v]) => v != null).map(([k, v]) => [k, String(v)]));
@@ -16,7 +19,8 @@ function stringify(data = {}) {
 
 // Options: alarm (ring with the alarm sound), tag (replace earlier push with same tag),
 // inbox: false (push only, don't add to the in-app list, for repeating alarms).
-async function notifyUsers(userIds, { type, title, body, data = {}, alarm = false, tag, inbox = true }) {
+// channel: Android channel with its own sound (e.g. 'checkin_admin_v1', see push.js).
+async function notifyUsers(userIds, { type, title, body, data = {}, alarm = false, tag, inbox = true, channel }) {
   try {
     const ids = [...new Set(userIds.filter(Boolean).map(String))];
     if (!ids.length) return [];
@@ -30,9 +34,13 @@ async function notifyUsers(userIds, { type, title, body, data = {}, alarm = fals
         // Each person separately: one failing phone must not stop the others.
         try {
           const result = await push.send(user.fcmToken, {
-            title, body, alarm, tag,
+            title, body, alarm, tag, channel,
             data: { ...payload, ...(n ? { notificationId: String(n._id) } : {}) },
           });
+          // Ticket news: also nudge the home-screen widget to reload (silent push).
+          if (result.ok && WIDGET_TYPES.test(type)) {
+            push.send(user.fcmToken, { silent: true, data: { type: 'widget_refresh' } }).catch(() => {});
+          }
           if (result.ok && n) {
             n.pushed = true;
             await n.save();

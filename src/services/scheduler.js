@@ -15,6 +15,7 @@ const User = require('../models/User');
 const { Ticket, ACTIVE } = require('../models/Ticket');
 const { claimOnce } = require('../models/JobRun');
 const { localParts, toMinutes } = require('../utils/time');
+const { rulesFor } = require('./attendance.service');
 const { notifyUsers } = require('./notify');
 const { deletePhotos, isConfigured: cloudinaryConfigured } = require('../utils/cloudinary');
 
@@ -35,8 +36,44 @@ async function checkInReminder(now, settings) {
     title: "You haven't checked in yet",
     body: `Check in before ${settings.lateAfter} to be marked on time.`,
     data: { screen: 'home' },
+    channel: 'checkin_reminder_v1',
   });
   return ids.length;
+}
+
+// At each person's own shift start (their timings, or the company's): a reminder
+// with the check-in sound to everyone who should be at work and hasn't checked in.
+// Not sent to people on leave, weekly off or a holiday (the Today board knows).
+async function shiftStartReminder(now, settings) {
+  const { date, minutes } = localParts(now, settings.timezone);
+  const employees = await User.find({ role: 'employee', status: 'active' }).select('timings');
+  const startOf = new Map(employees.map((u) => [String(u._id), rulesFor(u, settings).shiftStart]));
+  const due = [...new Set(startOf.values())].filter((at) => inWindow(minutes, at));
+  if (!due.length) return 0;
+
+  let sent = 0;
+  let board = null;
+  for (const at of due) {
+    if (!(await claimOnce(`checkin-start:${date}:${at}`))) continue;
+    if (!board) {
+      const { buildTodayBoard } = require('../controllers/attendance.controller');
+      board = await buildTodayBoard(date);
+    }
+    const ids = board.employees
+      .filter((r) => r.status === 'not_checked_in' && startOf.get(String(r.employee.id)) === at)
+      .map((r) => r.employee.id);
+    if (!ids.length) continue;
+    const t = rulesFor(employees.find((u) => String(u._id) === String(ids[0])), settings);
+    await notifyUsers(ids, {
+      type: 'check_in_reminder',
+      title: 'Your shift has started: please check in',
+      body: `Check in before ${t.lateAfter} to be marked on time.`,
+      data: { screen: 'home' },
+      channel: 'checkin_reminder_v1',
+    });
+    sent += ids.length;
+  }
+  return sent;
 }
 
 async function checkOutReminder(now, settings) {
@@ -204,6 +241,7 @@ async function runReminders(now = new Date()) {
   const settings = await Settings.get();
   const result = { checkIn: 0, checkOut: 0, followUps: 0, overdue: 0, selfiesDeleted: 0, acceptAlarms: 0, acceptEscalated: 0, trashDeleted: 0 };
   if (settings.remindersEnabled) {
+    result.shiftStart = await shiftStartReminder(now, settings);
     result.checkIn = await checkInReminder(now, settings);
     result.checkOut = await checkOutReminder(now, settings);
   }
