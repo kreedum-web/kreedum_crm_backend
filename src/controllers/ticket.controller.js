@@ -9,7 +9,7 @@
 //              "Done" needs a note, photo or PDF as proof, and goes to admin for review.
 //              Only admin can complete (verify), cancel or reopen.
 const mongoose = require('mongoose');
-const { Ticket, ACTIVE } = require('../models/Ticket');
+const { Ticket, ACTIVE, PRIORITIES } = require('../models/Ticket');
 const TicketActivity = require('../models/TicketActivity');
 const User = require('../models/User');
 const Settings = require('../models/Settings');
@@ -211,12 +211,15 @@ async function list(req, res) {
     due: { dueAt: 1, priorityRank: -1 },
     recent: { lastActivityAt: -1 },
   }[sort];
-  const [total, tickets] = await Promise.all([
+  const [total, tickets, ...perPriority] = await Promise.all([
     Ticket.countDocuments(filter),
     Ticket.find(filter).sort(sortBy).skip((page - 1) * limit).limit(limit)
       .populate('assignedTo', PERSON).populate('createdBy', PERSON),
+    // How many of each priority (for the "Urgent (3) / High (5)…" headings). First page only.
+    ...(page === 1 ? PRIORITIES.map((p) => Ticket.countDocuments({ $and: [...and, { priority: p }] })) : []),
   ]);
-  res.json({ success: true, total, page, limit, tickets: tickets.map((t) => t.toPublic()) });
+  const byPriority = page === 1 ? Object.fromEntries(PRIORITIES.map((p, i) => [p, perPriority[i]])) : undefined;
+  res.json({ success: true, total, page, limit, byPriority, tickets: tickets.map((t) => t.toPublic()) });
 }
 
 // GET /api/tickets/summary?assignedTo=   (numbers for Home / profile screens)
