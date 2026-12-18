@@ -213,7 +213,12 @@ const ticketStatus = z.object({
   attachments,
 });
 // Text, or just a photo / PDF / voice note.
-const ticketComment = z.object({ text: z.string().trim().max(2000).default(''), attachments, mentions: z.array(objectId).max(20).optional() })
+const ticketComment = z.object({
+  text: z.string().trim().max(2000).default(''),
+  attachments,
+  mentions: z.array(objectId).max(20).optional(),
+  replyTo: objectId.optional(), // id of the comment being answered (swipe-to-reply)
+})
   .refine((o) => o.text.length > 0 || o.attachments.length > 0, { message: 'Write something', path: ['text'] });
 const followUp = z.object({
   at: z.coerce.date().refine((d) => d > new Date(Date.now() - 60000), 'Follow-up time must be in the future'),

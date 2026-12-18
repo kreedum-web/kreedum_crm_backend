@@ -14,6 +14,13 @@ const activitySchema = new mongoose.Schema(
     to: { type: String }, // new value
     attachments: [attachmentSchema],
     hasVoice: { type: Boolean, default: false }, // has a voice note that still exists (for cleanup)
+    // Swipe-to-reply: a small copy of the comment being answered (shown as a quote).
+    replyTo: {
+      id: { type: mongoose.Schema.Types.ObjectId, ref: 'TicketActivity' },
+      byName: String,
+      text: String, // first 120 characters
+      kind: String, // text | image | pdf | audio | link
+    },
   },
   { timestamps: { createdAt: true, updatedAt: false } }
 );
@@ -30,6 +37,7 @@ activitySchema.methods.toPublic = function toPublic() {
     from: this.from,
     to: this.to,
     attachments: this.attachments,
+    replyTo: this.replyTo?.id ? this.replyTo : undefined,
     at: this.createdAt,
   };
 };

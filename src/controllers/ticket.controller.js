@@ -523,7 +523,21 @@ async function addComment(req, res) {
     const onIt = ticket.isAssignee(id) || String(ticket.createdBy) === id || ticket.isWatcher(id);
     if (!onIt && u.role !== 'admin') ticket.watchers.push(u._id);
   }
-  const activity = await log(ticket, req.user, 'comment', { text: req.valid.text, attachments, hasVoice: hasLiveVoice(attachments) });
+  // Swipe-to-reply: keep a short copy of the comment being answered.
+  let replyTo;
+  if (req.valid.replyTo) {
+    const orig = await TicketActivity.findOne({ _id: req.valid.replyTo, ticket: ticket._id, kind: 'comment' }).populate('by', 'name');
+    if (!orig) throw new ApiError(400, 'The message you are replying to no longer exists');
+    const files = orig.attachments || [];
+    const text = orig.text && !['(attachment)', '(photo)'].includes(orig.text) ? orig.text : '';
+    replyTo = {
+      id: orig._id,
+      byName: orig.by?.name || '',
+      text: short(text, 120),
+      kind: text ? 'text' : files[0]?.type || 'text',
+    };
+  }
+  const activity = await log(ticket, req.user, 'comment', { text: req.valid.text, attachments, hasVoice: hasLiveVoice(attachments), replyTo });
   // Photos/PDFs also show at the top of the ticket; voice notes only in the timeline.
   ticket.attachments.push(...attachments.filter((a) => !isVoice(a)));
   ticket.lastActivityAt = new Date();
